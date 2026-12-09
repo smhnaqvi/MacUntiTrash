@@ -1,363 +1,404 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
+import Results from "./Results";
+import Start from "./Start";
+import ReviewDialog from "./ReviewDialog";
+import { ROWS_PER_PAGE, size } from "./model";
+import type { Receipt, Row, View } from "./model";
 
-// Scan events from the Rust backend
-type Risk = "review";
-
-interface Finding {
-  key: string; // path, used as the row/selection key
-  label: string;
-  path: string;
-  bytes: number;
-  risk: Risk;
+type Mode = "app" | "folder" | "library" | "browse" | "refresh" | "retry";
+interface Position {
+  page: number;
+  inspected: string | null;
+  scrollTop: number;
+  focusPath: string | null;
+  reveal?: boolean;
 }
 
-type ScanEvent =
-  | { type: "stage"; name: string }
-  | { type: "finding"; risk: Risk; label: string; path: string; bytes: number }
-  | { type: "done"; skipped: number };
-
-function formatBytes(n: number): string {
-  if (!n || n <= 0) return "0 MB";
-  const gb = n / 1024 ** 3;
-  if (gb >= 1) return `${gb.toFixed(1)} GB`;
-  const mb = n / 1024 ** 2;
-  return `${mb.toFixed(0)} MB`;
+function TransferReceipt({
+  receipt,
+  busy,
+  onRetry,
+}: {
+  receipt: Receipt;
+  busy: boolean;
+  onRetry: (path: string) => void;
+}) {
+  const failed = receipt.results.filter((item) => item.error);
+  const allInPlace = failed.every((item) => item.inPlace);
+  return (
+    <section className="receipt" aria-labelledby="receipt-heading">
+      <h2 id="receipt-heading" tabIndex={-1}>
+        Moved {receipt.count} {receipt.count === 1 ? "item" : "items"} to Trash.{" "}
+        {failed.length > 0 &&
+          (allInPlace
+            ? (failed.length === 1
+                ? "1 item is"
+                : failed.length + " items are") + " still in place."
+            : failed.length +
+              (failed.length === 1
+                ? " move needs review."
+                : " moves need review."))}
+      </h2>
+      <p>
+        {size(receipt.bytes)} moved. Free space usually changes after Trash is
+        emptied.
+      </p>
+      {failed.length > 0 && (
+        <>
+          <ul>
+            {failed.map((item) => (
+              <li key={item.path}>
+                <strong>
+                  {item.inPlace ? "Still in place" : "Move failed"}
+                </strong>{" "}
+                · {item.error}
+                <div className="path">{item.path}</div>
+                <button disabled={busy} onClick={() => onRetry(item.path)}>
+                  Review this item again
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <details>
+        <summary>Transfer details and recovery</summary>
+        <ul>
+          {receipt.results
+            .filter((item) => !item.error)
+            .map((item) => (
+              <li key={item.path}>
+                <strong>Moved · {size(item.bytes)}</strong>
+                <div className="path">{item.path}</div>
+              </li>
+            ))}
+        </ul>
+        <p>
+          Open Trash in Finder. Use Put Back if available, or drag an item to an
+          accessible folder.
+        </p>
+      </details>
+    </section>
+  );
 }
 
 export default function App() {
-  const [version, setVersion] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [stage, setStage] = useState<string | null>(null);
-  const [findings, setFindings] = useState<Finding[]>([]);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [folder, setFolder] = useState<string | null>(null);
-  const [done, setDone] = useState<{ skipped: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<string | null>(null); // "trash" | "reveal:<path>" | null
-  const [confirmTrash, setConfirmTrash] = useState<{ paths: string[]; bytes: number } | null>(null);
-
-  const unlistenRefs = useRef<Array<() => void>>([]);
-
-  useEffect(() => {
-    getVersion().then(setVersion).catch(() => setVersion(null));
-  }, []);
-
-  useEffect(() => {
-    listen<string>("scan-line", (e) => {
-      let evt: ScanEvent;
-      try {
-        evt = JSON.parse(e.payload);
-      } catch {
-        return; // ignore any stray non-JSON stdout noise
-      }
-      switch (evt.type) {
-        case "stage":
-          setStage(evt.name);
-          break;
-        case "finding":
-          setFindings((prev) => [
-            ...prev,
-            { key: evt.path, label: evt.label, path: evt.path, bytes: evt.bytes, risk: evt.risk },
-          ]);
-          break;
-        case "done":
-          setDone({ skipped: evt.skipped });
-          setStage(null);
-          setScanning(false);
-          break;
-      }
-    }).then((un) => {
-      unlistenRefs.current.push(un);
-    });
-    listen("scan-stopped", () => {
-      setScanning(false);
-      setStage(null);
-      setFindings([]);
-      setSelected(new Set());
-    }).then((un) => {
-      unlistenRefs.current.push(un);
-    });
-    listen("scan-stopping", () => {
-      setStage("Stopping scan…");
-    }).then((un) => {
-      unlistenRefs.current.push(un);
-    });
-    listen<string>("scan-failed", (e) => {
-      setError(e.payload);
-      setScanning(false);
-      setStage(null);
-      setFindings([]);
-      setSelected(new Set());
-    }).then((un) => {
-      unlistenRefs.current.push(un);
-    });
-    return () => unlistenRefs.current.forEach((un) => un());
-  }, []);
-
-  const runScan = useCallback(async () => {
-    setPicking(true);
-    setScanning(true);
-    setError(null);
-    setStage("Starting…");
-    setFindings([]);
-    setSelected(new Set());
-    setFolder(null);
-    setDone(null);
-    try {
-      const selectedFolder = await invoke<string | null>("run_scan");
-      setPicking(false);
-      if (selectedFolder) setFolder(selectedFolder);
-      else { setScanning(false); setStage(null); }
-    } catch (err) {
-      setPicking(false);
-      setError(String(err));
-      setScanning(false);
-      setStage(null);
-    }
-  }, []);
-
-  const stopScan = useCallback(async () => {
-    try {
-      await invoke("stop_scan");
-    } catch (err) {
-      setError(String(err));
-    }
-  }, []);
-
-  const sorted = useMemo(() => [...findings].sort((a, b) => b.bytes - a.bytes), [findings]);
-  const selectedBytes = useMemo(
-    () => sorted.filter((f) => selected.has(f.key)).reduce((sum, f) => sum + f.bytes, 0),
-    [sorted, selected]
+  const [view, setView] = useState<View | null>(null);
+  const [pickedRows, setPickedRows] = useState<Row[]>([]);
+  const [bytes, setBytes] = useState(0);
+  const [phase, setPhase] = useState("");
+  const [message, setMessage] = useState("");
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [page, setPage] = useState(0);
+  const [inspected, setInspected] = useState<string | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const shell = useRef<HTMLDivElement>(null);
+  const review = useRef<HTMLButtonElement>(null);
+  const returnToReview = useRef(false);
+  const request = useRef("");
+  const serial = useRef(0);
+  const inFlight = useRef(false);
+  const history = useRef(new Map<string, Position>());
+  const restore = useRef<Position | "receipt" | null>(null);
+  const picked = useMemo(
+    () => new Set(pickedRows.map((row) => row.path)),
+    [pickedRows],
   );
+  const failures = useMemo(
+    () =>
+      new Map(
+        receipt?.results.flatMap((item) =>
+          item.error ? [[item.path, item.error] as const] : [],
+        ) ?? [],
+      ),
+    [receipt],
+  );
+  const busy = Boolean(phase);
 
-  function toggle(key: string) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      next.has(key) ? next.delete(key) : next.add(key);
-      return next;
+  useEffect(() => {
+    const listener = listen<string>("scan-started", (event) => {
+      if (request.current === event.payload) setPhase("Scanning");
+    });
+    return () => {
+      void listener.then((dispose) => dispose());
+    };
+  }, []);
+  useLayoutEffect(() => {
+    shell.current?.toggleAttribute("inert", confirm);
+    if (!confirm && returnToReview.current) {
+      returnToReview.current = false;
+      review.current?.focus();
+    }
+  }, [confirm]);
+  useLayoutEffect(() => {
+    if (!view || !main.current) return;
+    const position = restore.current;
+    restore.current = null;
+    const row =
+      position && position !== "receipt" && position.focusPath
+        ? main.current.querySelector<HTMLElement>(
+            '[data-inspect-path="' + CSS.escape(position.focusPath) + '"]',
+          )
+        : null;
+    const focus =
+      row ??
+      document.getElementById(
+        position === "receipt" ? "receipt-heading" : "result-heading",
+      );
+    focus?.focus({ preventScroll: true });
+    main.current.scrollTop =
+      position && position !== "receipt" ? position.scrollTop : 0;
+    if (position && position !== "receipt" && position.reveal) {
+      focus?.scrollIntoView({ block: "nearest" });
+    }
+  }, [view]);
+
+  async function act(label: string, operation: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPhase(label);
+    setMessage("");
+    try {
+      await operation();
+    } catch (error) {
+      setMessage(String(error));
+    } finally {
+      inFlight.current = false;
+      request.current = "";
+      setPhase("");
+    }
+  }
+
+  function scan(mode: Mode, path?: string) {
+    const browsing = mode === "browse";
+    const current: Position = {
+      page,
+      inspected,
+      scrollTop: main.current?.scrollTop ?? 0,
+      focusPath: view?.rows.some((row) => row.path === path)
+        ? path!
+        : inspected,
+    };
+    void act(
+      browsing || mode === "refresh" || mode === "retry"
+        ? "Preparing scan"
+        : "Choosing",
+      async () => {
+        request.current = String(++serial.current);
+        const next = await invoke<View | null>("run_scan", {
+          mode,
+          path: path ?? null,
+          request: request.current,
+          session: view?.session ?? 0,
+          preserve: browsing
+            ? [...picked]
+            : mode === "retry"
+              ? [...picked].filter((p) => p !== path)
+              : null,
+        });
+        if (!next) return;
+        if (browsing && view) history.current.set(view.folder, current);
+        else {
+          history.current.clear();
+          setPickedRows(
+            mode === "retry"
+              ? pickedRows.filter((row) => row.path !== path)
+              : [],
+          );
+          setBytes(next.selectedBytes ?? 0);
+          if (mode !== "retry") setReceipt(null);
+        }
+        let saved = history.current.get(next.folder);
+        if (mode === "retry" && path) {
+          const index = next.rows.findIndex((row) => row.path === path);
+          if (index >= 0) {
+            saved = {
+              page: Math.floor(index / ROWS_PER_PAGE),
+              inspected: path,
+              scrollTop: 0,
+              focusPath: path,
+              reveal: true,
+            };
+          } else {
+            setMessage(
+              "This item was not found in the new scan. Check the original location in Finder.",
+            );
+          }
+        }
+        restore.current = saved ?? null;
+        setPage(saved?.page ?? 0);
+        setInspected(saved?.inspected ?? null);
+        setView(next);
+      },
+    );
+  }
+
+  function select(rows: Row[]) {
+    void act("", async () => {
+      const total = await invoke<number>("selection_bytes", {
+        session: view?.session,
+        paths: rows.map((row) => row.path),
+      });
+      setPickedRows(rows);
+      setBytes(total);
     });
   }
-
-  function clearSelection() {
-    setSelected(new Set());
+  function toggle(row: Row) {
+    select(
+      picked.has(row.path)
+        ? pickedRows.filter((other) => other.path !== row.path)
+        : [...pickedRows, row],
+    );
   }
-
-  function moveSelectedToTrash() {
-    const paths = sorted.filter((f) => selected.has(f.key)).map((f) => f.path);
-    if (paths.length === 0) return;
-    // A custom modal, not window.confirm() — Tauri's macOS webview (WKWebView)
-    // doesn't implement native JS confirm dialogs, so confirm() returns
-    // false immediately and silently no-ops the whole action.
-    setConfirmTrash({ paths, bytes: selectedBytes });
+  function closeReview() {
+    returnToReview.current = true;
+    setConfirm(false);
   }
-
-  async function performTrash() {
-    if (!confirmTrash) return;
-    const { paths } = confirmTrash;
-    setConfirmTrash(null);
-    setBusyAction("trash");
-    setError(null);
+  function move() {
+    setConfirm(false);
+    void act("Moving to Trash", async () => {
+      const result = await invoke<{ receipt: Receipt; view: View }>(
+        "trash_paths",
+        { session: view?.session, paths: [...picked] },
+      );
+      restore.current = "receipt";
+      history.current.clear();
+      setReceipt(result.receipt);
+      setView(result.view);
+      setPickedRows([]);
+      setBytes(0);
+      setPage(0);
+      setInspected(null);
+    });
+  }
+  async function stop() {
     try {
-      const failures = await invoke<string[]>("trash_paths", { paths });
-      if (failures.length > 0) {
-        setError(`Couldn't trash ${failures.length} item(s): ${failures.join(", ")}`);
-      }
-      setFindings((prev) => prev.filter((f) => !paths.includes(f.path) || failures.includes(f.path)));
-      setSelected(new Set());
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusyAction(null);
+      await invoke("stop_scan", { request: request.current });
+    } catch (error) {
+      setMessage(String(error));
     }
   }
-
-  async function revealInFinder(path: string) {
-    setBusyAction(`reveal:${path}`);
-    try {
-      await invoke("reveal_in_finder", { path });
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
   return (
-    <div className="h-screen flex flex-col overflow-hidden">
-      {/* Header */}
-      <header className="px-6 py-4 border-b border-neutral-800 flex items-center justify-between">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">
-            SpaceGlance {version && <span className="text-xs font-normal text-neutral-500">v{version}</span>}
-          </h1>
-          <p className="text-xs text-neutral-500">Scan a folder you choose. Review items before moving them to Trash.</p>
-        </div>
-        <div className="flex items-center gap-3">
-          {scanning && !picking ? (
-            <button
-              onClick={stopScan}
-              className="px-4 py-2 rounded-lg bg-neutral-800 hover:bg-red-600 text-neutral-200 hover:text-white text-sm font-medium transition-colors"
-            >
-              Stop scan
-            </button>
-          ) : (
-            <button
-              onClick={runScan}
-              disabled={picking}
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-sm font-medium transition-colors"
-            >
-              {picking ? "Choosing folder…" : "Choose folder to scan"}
-            </button>
+    <>
+      <div ref={shell} className="shell" aria-hidden={confirm || undefined}>
+        <header className="toolbar">
+          <span className="brand">
+            <img
+              src={
+                new URL("../src-tauri/icons/32x32.png", import.meta.url).href
+              }
+              alt=""
+            />
+            SpaceGlance
+          </span>
+          {view && (
+            <nav className="toolbar-actions" aria-label="Start another review">
+              <button disabled={busy} onClick={() => scan("folder")}>
+                Choose folder…
+              </button>
+              <button disabled={busy} onClick={() => scan("app")}>
+                Review an app…
+              </button>
+            </nav>
           )}
-        </div>
-      </header>
-
-      {folder && <div className="px-6 py-2 text-xs text-neutral-400 truncate" title={folder}>Selected folder: {folder}</div>}
-
-      {/* Scanning status */}
-      {scanning && stage && (
-        <div className="px-6 py-2 text-xs text-neutral-400 flex items-center gap-2 bg-neutral-900/50">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-          {stage}
-        </div>
-      )}
-
-      {error && (
-        <div className="mx-6 mt-3 px-3 py-2 rounded-md bg-red-950/50 border border-red-900 text-red-300 text-sm">
-          {error}
-        </div>
-      )}
-
-      {/* Findings table */}
-      <main className="flex-1 overflow-auto px-6 py-4">
-        {sorted.length === 0 && !scanning && (
-          <div className="h-full flex items-center justify-center text-neutral-600 text-sm">
-            {folder ? "No items over 10 MB were found." : "Choose a folder to see which items use space."}
+        </header>
+        <main className="workspace" ref={main}>
+          {!view ? (
+            <Start
+              busy={busy}
+              onFolder={() => scan("folder")}
+              onApp={() => scan("app")}
+            />
+          ) : (
+            <>
+              {receipt && (
+                <TransferReceipt
+                  receipt={receipt}
+                  busy={busy}
+                  onRetry={(path) => scan("retry", path)}
+                />
+              )}
+              <Results
+                view={view}
+                busy={busy}
+                picked={picked}
+                onToggle={toggle}
+                onBrowse={(path) => scan("browse", path)}
+                onRefresh={() => scan("refresh")}
+                onLibrary={() => scan("library")}
+                onReveal={(row) =>
+                  void act("Opening Finder", () =>
+                    invoke("reveal_in_finder", {
+                      session: view.session,
+                      path: row.path,
+                    }),
+                  )
+                }
+                page={page}
+                onPage={setPage}
+                inspected={inspected}
+                onInspect={setInspected}
+                failures={failures}
+              />
+            </>
+          )}
+        </main>
+        {message && (
+          <div className="notice" role="alert">
+            {message === "Scan stopped." && view
+              ? "Scan stopped. Your previous results and selection are still here."
+              : message}
           </div>
         )}
-
-        {sorted.length > 0 && (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs text-neutral-500">
-                <th className="sticky top-0 z-10 bg-neutral-950 border-b border-neutral-800 py-2 pr-2 w-8"></th>
-                <th className="sticky top-0 z-10 bg-neutral-950 border-b border-neutral-800 py-2 pr-4 w-20">
-                  Risk
-                </th>
-                <th className="sticky top-0 z-10 bg-neutral-950 border-b border-neutral-800 py-2 pr-4">
-                  What
-                </th>
-                <th className="sticky top-0 z-10 bg-neutral-950 border-b border-neutral-800 py-2 pr-4">
-                  Path
-                </th>
-                <th className="sticky top-0 z-10 bg-neutral-950 border-b border-neutral-800 py-2 pr-4 text-right w-24">
-                  Size
-                </th>
-                <th className="sticky top-0 z-10 bg-neutral-950 border-b border-neutral-800 py-2 w-16"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((f) => (
-                <tr key={f.key} className="border-b border-neutral-900 hover:bg-neutral-900/40">
-                  <td className="py-2 pr-2">
-                    <input
-                      type="checkbox"
-                      className="accent-emerald-500 h-5 w-5 cursor-pointer"
-                      checked={selected.has(f.key)}
-                      onChange={() => toggle(f.key)}
-                    />
-                  </td>
-                  <td className="py-2 pr-4">
-                    <span
-                      className="text-[11px] px-1.5 py-0.5 rounded font-medium bg-amber-950 text-amber-400"
-                    >
-                      REVIEW
-                    </span>
-                  </td>
-                  <td className="py-2 pr-4 text-neutral-200">{f.label}</td>
-                  <td className="py-2 pr-4 text-neutral-500 font-mono text-xs max-w-xs">
-                    <button
-                      onClick={() => revealInFinder(f.path)}
-                      disabled={busyAction === `reveal:${f.path}`}
-                      title={`Reveal ${f.path} in Finder`}
-                      className="block truncate max-w-xs text-left hover:text-neutral-200 hover:underline disabled:opacity-50"
-                    >
-                      {f.path}
-                    </button>
-                  </td>
-                  <td className="py-2 pr-4 text-right text-neutral-300 tabular-nums">{formatBytes(f.bytes)}</td>
-                  <td className="py-2 text-right">
-                    <button
-                      onClick={() => revealInFinder(f.path)}
-                      disabled={busyAction === `reveal:${f.path}`}
-                      className="text-xs text-neutral-500 hover:text-neutral-200"
-                    >
-                      Reveal
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </main>
-
-      {/* Footer / action bar */}
-      {done && sorted.length > 0 && !scanning && (
-        <footer className="px-6 py-3 border-t border-neutral-800 flex items-center justify-between bg-neutral-950">
-          <div className="flex items-center gap-3 text-sm">
-            <button onClick={clearSelection} className="text-neutral-400 hover:text-neutral-100 text-xs">
-              Clear
-            </button>
-            <span className="text-neutral-500 ml-2">
-              {selected.size} selected — {formatBytes(selectedBytes)}
-            </span>
+        {busy && (
+          <div className="notice" role="status">
+            {phase}…
+            {phase === "Scanning" && <button onClick={stop}>Stop scan</button>}
           </div>
-          <button
-            onClick={moveSelectedToTrash}
-            disabled={selected.size === 0 || busyAction === "trash"}
-            className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:bg-neutral-800 disabled:text-neutral-500 text-sm font-medium transition-colors"
-          >
-            {busyAction === "trash" ? "Moving to Trash…" : `Move ${selected.size || ""} to Trash`}
-          </button>
-        </footer>
-      )}
-
-      {done && (
-        <div className="px-6 py-2 text-xs text-neutral-500 border-t border-neutral-900">
-          Scan complete.{done.skipped > 0 ? ` ${done.skipped} item(s) could not be read.` : ""}
-        </div>
-      )}
-
-      {confirmTrash && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-6">
-          <div className="w-full max-w-sm rounded-xl border border-neutral-800 bg-neutral-950 p-5 shadow-xl">
-            <h2 className="text-sm font-semibold text-neutral-100">Move to Trash?</h2>
-            <p className="mt-2 text-sm text-neutral-400">
-              Move {confirmTrash.paths.length} item(s) ({formatBytes(confirmTrash.bytes)}) to Trash.
-              Disk space is usually freed after you empty the Trash. Files can be restored until then.
-            </p>
-            <div className="mt-5 flex justify-end gap-3">
+        )}
+        {view && (
+          <footer className="selection-bar" aria-label="Trash selection">
+            <div
+              className="selection-summary"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <strong>{picked.size} selected</strong>
+              {picked.size > 0 && <span>· {size(bytes)} estimated</span>}
+            </div>
+            <div className="selection-actions">
               <button
-                onClick={() => setConfirmTrash(null)}
-                className="px-3 py-1.5 rounded-md text-sm text-neutral-400 hover:text-neutral-100"
+                className="quiet"
+                disabled={busy || !picked.size}
+                onClick={() => select([])}
               >
-                Cancel
+                Clear
               </button>
               <button
-                onClick={performTrash}
-                className="px-3 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-sm font-medium"
+                ref={review}
+                className="primary"
+                disabled={busy || !picked.size}
+                onClick={() => {
+                  if (!inFlight.current) setConfirm(true);
+                }}
               >
-                Move to Trash
+                Review selection
               </button>
             </div>
-          </div>
-        </div>
+          </footer>
+        )}
+      </div>
+      {confirm && (
+        <ReviewDialog
+          rows={pickedRows}
+          bytes={bytes}
+          onCancel={closeReview}
+          onMove={move}
+        />
       )}
-    </div>
+    </>
   );
 }

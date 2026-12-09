@@ -1,0 +1,50 @@
+export const ROWS_PER_PAGE = 100;
+export interface Row {
+  path: string;
+  name: string;
+  bytes: number;
+  category: string;
+  reason: string;
+  browse: boolean;
+  selectable: boolean;
+  partial: number;
+  sensitive: boolean;
+}
+export interface View {
+  session: number;
+  root: string;
+  folder: string;
+  app: string | null;
+  bundlePresent: boolean;
+  library: string | null;
+  rows: Row[];
+  skipped: number;
+  links: number;
+  omitted: string[];
+  selectedBytes?: number;
+  note: string;
+}
+export interface Receipt {
+  count: number;
+  bytes: number;
+  results: {
+    path: string;
+    bytes: number;
+    error: string | null;
+    inPlace: boolean;
+  }[];
+}
+export function size(bytes: number) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const unit = Math.min(
+    units.length - 1,
+    Math.max(0, Math.floor(Math.log2(bytes || 1) / 10)),
+  );
+  return (
+    (bytes / 1024 ** unit).toLocaleString("en-US", {
+      maximumFractionDigits: 1,
+    }) +
+    " " +
+    units[unit]
+  );
+}

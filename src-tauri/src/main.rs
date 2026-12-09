@@ -1,226 +1,197 @@
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+mod engine;
+use engine::View;
+use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard,
 };
-
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
-#[cfg(target_os = "macos")]
 use trash::macos::{DeleteMethod, TrashContextExtMacos};
-use walkdir::WalkDir;
 
 #[derive(Default)]
-struct ScanState {
-    active: Mutex<Option<Arc<AtomicBool>>>,
-    findings: Mutex<HashMap<PathBuf, (u64, u64)>>,
+struct State {
+    view: Mutex<(u64, Option<View>)>,
+    active: Mutex<Option<(String, Arc<AtomicBool>)>>,
 }
-
-fn emit_scan(app: &AppHandle, value: serde_json::Value) {
-    let _ = app.emit("scan-line", value.to_string());
-}
-
-fn allocated_bytes(path: &Path, cancelled: &AtomicBool) -> (u64, usize) {
-    let mut bytes = 0_u64;
-    let mut skipped = 0;
-    let mut seen = HashSet::new();
-    for entry in WalkDir::new(path).follow_links(false) {
-        if cancelled.load(Ordering::Relaxed) {
-            break;
-        }
-        match entry {
-            Ok(entry) if entry.file_type().is_symlink() => continue,
-            Ok(entry) => match entry.metadata() {
-                Ok(meta) if meta.is_file() && seen.insert((meta.dev(), meta.ino())) => {
-                    bytes = bytes.saturating_add(meta.blocks().saturating_mul(512));
-                }
-                Err(_) => skipped += 1,
-                _ => {}
-            },
-            Err(_) => skipped += 1,
-        }
+impl State {
+    fn lock(&self) -> Result<MutexGuard<'_, (u64, Option<View>)>, String> {
+        self.view
+            .try_lock()
+            .map_err(|_| "Another operation is in progress.".into())
     }
-    (bytes, skipped)
+}
+fn checked(state: &mut (u64, Option<View>), session: u64) -> Result<&mut View, String> {
+    if state.0 != session {
+        return Err("Review the current scan before continuing.".into());
+    }
+    state
+        .1
+        .as_mut()
+        .ok_or("Choose a folder or application.".into())
 }
 
-/// The native open panel grants sandbox access to the selected folder for this session.
 #[tauri::command]
 async fn run_scan(
     app: AppHandle,
-    state: tauri::State<'_, ScanState>,
-) -> Result<Option<String>, String> {
-    if state.active.lock().map_err(|e| e.to_string())?.is_some() {
-        return Err("A scan is already running".into());
-    }
-    let Some(chosen) = app.dialog().file().blocking_pick_folder() else {
-        return Ok(None);
-    };
-    let root = chosen
-        .into_path()
-        .map_err(|e| e.to_string())?
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if !root.is_dir() {
-        return Err("Select a folder to scan".into());
-    }
-
-    let cancelled = Arc::new(AtomicBool::new(false));
-    {
-        let mut active = state.active.lock().map_err(|e| e.to_string())?;
-        if active.is_some() {
-            return Err("A scan is already running".into());
-        }
-        *active = Some(cancelled.clone());
-    }
-    state.findings.lock().map_err(|e| e.to_string())?.clear();
-    let chosen_path = root.display().to_string();
-    let app_handle = app.clone();
+    mode: String,
+    session: u64,
+    path: Option<PathBuf>,
+    request: String,
+    preserve: Option<Vec<PathBuf>>,
+) -> Result<Option<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        emit_scan(
-            &app_handle,
-            serde_json::json!({"type":"stage","name":"Scanning selected folder…"}),
-        );
-        let outcome = scan_selected_folder(&app_handle, &root, &cancelled);
-        let scan_state = app_handle.state::<ScanState>();
-        let mut active = scan_state.active.lock().unwrap();
-        if active
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &cancelled))
-        {
-            *active = None;
-            if cancelled.load(Ordering::Relaxed) {
-                scan_state.findings.lock().unwrap().clear();
-                let _ = app_handle.emit("scan-stopped", ());
-            } else {
-                match outcome {
-                    Ok(skipped) => emit_scan(
-                        &app_handle,
-                        serde_json::json!({"type":"done","skipped":skipped}),
-                    ),
-                    Err(error) => {
-                        scan_state.findings.lock().unwrap().clear();
-                        let _ = app_handle.emit("scan-failed", error);
+        let state = app.state::<State>();
+        let mut slot = state.lock()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        *state.active.lock().unwrap() = Some((request.clone(), cancel.clone()));
+        let result = (|| {
+            let selected = match mode.as_str() {
+                "folder" | "library" | "app" => {
+                    let dialog = app.dialog().file();
+                    let result = if mode == "app" {
+                        dialog
+                            .set_title("Choose an application to review")
+                            .add_filter("Application", &["app"])
+                            .blocking_pick_file()
+                    } else {
+                        dialog
+                            .set_title(if mode == "library" {
+                                "Choose the user Library to check for exact matches"
+                            } else {
+                                "Choose a folder to explore"
+                            })
+                            .blocking_pick_folder()
+                    };
+                    let Some(file) = result else { return Ok(None) };
+                    let picked = file.into_path().map_err(|e| e.to_string())?;
+                    if std::fs::symlink_metadata(&picked)
+                        .map_err(|e| e.to_string())?
+                        .is_symlink()
+                    {
+                        return Err("Choose the original item.".into());
+                    }
+                    Some(picked.canonicalize().map_err(|e| e.to_string())?)
+                }
+                _ => None,
+            };
+            let _ = app.emit("scan-started", &request);
+            let view = match (mode.as_str(), selected) {
+                ("folder", Some(p)) => View::browse(&p, &p, &cancel)?,
+                ("app", Some(p)) => View::application(&p, None, &cancel)?,
+                ("library", Some(p)) => {
+                    let old = checked(&mut slot, session)?;
+                    if !old.same_application() {
+                        return Err("Application identity changed. Choose it again.".into());
+                    }
+                    View::application(&old.root, Some(&p), &cancel)?
+                }
+                ("browse", None) => {
+                    let old = checked(&mut slot, session)?;
+                    let mut next = old.navigate(&path.ok_or("Missing folder.")?, &cancel)?;
+                    next.keep_picks(old, preserve.as_deref().unwrap_or_default())?;
+                    next
+                }
+                ("refresh", None) => {
+                    let old = checked(&mut slot, session)?;
+                    if old.app_id.is_some() {
+                        View::application(&old.root, old.library.as_deref(), &cancel)?
+                    } else {
+                        old.navigate(&old.folder, &cancel)?
                     }
                 }
+                ("retry", None) => {
+                    let old = checked(&mut slot, session)?;
+                    let mut next = old.review_failure(
+                        &path.ok_or("Choose an item from the receipt.")?,
+                        &cancel,
+                    )?;
+                    next.keep_picks(old, preserve.as_deref().unwrap_or_default())?;
+                    next
+                }
+                _ => return Err("Unknown scan mode.".into()),
+            };
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Scan stopped.".into());
             }
-        }
-    });
-    Ok(Some(chosen_path))
+            let mut output = view.output(slot.0 + 1);
+            if mode == "retry" {
+                output["selectedBytes"] =
+                    json!(view.selection(preserve.as_deref().unwrap_or_default())?);
+            }
+            slot.0 += 1;
+            slot.1 = Some(view);
+            Ok(Some(output))
+        })();
+        *state.active.lock().unwrap() = None;
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
-
-fn scan_selected_folder(
-    app: &AppHandle,
-    root: &Path,
-    cancelled: &AtomicBool,
-) -> Result<usize, String> {
-    let entries = fs::read_dir(root).map_err(|e| format!("Cannot read selected folder: {e}"))?;
-    let mut skipped = 0;
-    for entry in entries {
-        if cancelled.load(Ordering::Relaxed) {
-            return Ok(skipped);
-        }
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => {
-                skipped += 1;
-                continue;
-            }
-        };
-        let path = entry.path();
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) if !meta.file_type().is_symlink() => meta,
-            _ => {
-                skipped += 1;
-                continue;
-            }
-        };
-        let (bytes, unreadable) = allocated_bytes(&path, cancelled);
-        skipped += unreadable;
-        if cancelled.load(Ordering::Relaxed) {
-            return Ok(skipped);
-        }
-        if bytes < 10 * 1024 * 1024 {
-            continue;
-        }
-        let label = entry.file_name().to_string_lossy().into_owned();
-        let path_string = path.display().to_string();
-        app.state::<ScanState>()
-            .findings
-            .lock()
-            .unwrap()
-            .insert(path.clone(), (meta.dev(), meta.ino()));
-        emit_scan(
-            app,
-            serde_json::json!({"type":"finding","risk":"review","label":label,"path":path_string,"bytes":bytes}),
-        );
-    }
-    Ok(skipped)
-}
-
 #[tauri::command]
-fn stop_scan(app: AppHandle, state: tauri::State<'_, ScanState>) -> Result<(), String> {
-    if let Some(cancelled) = state.active.lock().map_err(|e| e.to_string())?.as_ref() {
-        cancelled.store(true, Ordering::Relaxed);
-        let _ = app.emit("scan-stopping", ());
+fn stop_scan(state: tauri::State<'_, State>, request: String) {
+    if let Some((id, cancel)) = state.active.lock().unwrap().as_ref() {
+        if *id == request {
+            cancel.store(true, Ordering::Relaxed)
+        }
     }
-    Ok(())
 }
-
 #[tauri::command]
-fn reveal_in_finder(path: String) -> Result<(), String> {
-    let status = Command::new("open")
+async fn reveal_in_finder(
+    state: tauri::State<'_, State>,
+    session: u64,
+    path: PathBuf,
+) -> Result<(), String> {
+    if !checked(&mut *state.lock()?, session)?.known(&path) {
+        return Err("Choose a displayed item.".into());
+    }
+    if Command::new("/usr/bin/open")
         .arg("-R")
-        .arg(&path)
+        .arg(path)
         .status()
-        .map_err(|e| e.to_string())?;
-    if status.success() {
+        .map_err(|e| e.to_string())?
+        .success()
+    {
         Ok(())
     } else {
-        Err("Finder could not reveal this item".into())
+        Err("Finder could not reveal this item.".into())
     }
 }
-
 #[tauri::command]
-fn trash_paths(
-    paths: Vec<String>,
-    state: tauri::State<'_, ScanState>,
-) -> Result<Vec<String>, String> {
-    if state.active.lock().map_err(|e| e.to_string())?.is_some() {
-        return Err("Wait for the scan to finish before moving items".into());
-    }
-    let mut failures = Vec::new();
-    let mut findings = state.findings.lock().map_err(|e| e.to_string())?;
-    let mut trash_context = trash::TrashContext::new();
-    #[cfg(target_os = "macos")]
-    trash_context.set_delete_method(DeleteMethod::NsFileManager);
-    for path in paths {
-        let item = PathBuf::from(&path);
-        let valid = findings.get(&item).is_some_and(|&(dev, ino)| {
-            fs::symlink_metadata(&item).is_ok_and(|meta| {
-                !meta.file_type().is_symlink() && meta.dev() == dev && meta.ino() == ino
-            })
-        });
-        if !valid || trash_context.delete(&item).is_err() {
-            failures.push(path);
-        } else {
-            findings.remove(&item);
-        }
-    }
-    Ok(failures)
+fn selection_bytes(
+    state: tauri::State<'_, State>,
+    session: u64,
+    paths: Vec<PathBuf>,
+) -> Result<u64, String> {
+    checked(&mut *state.lock()?, session)?.update_selection(&paths)
 }
-
+#[tauri::command]
+async fn trash_paths(app: AppHandle, session: u64, paths: Vec<PathBuf>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<State>();
+        let mut slot = state.lock()?;
+        let view = checked(&mut slot, session)?;
+        let mut context = trash::TrashContext::new();
+        context.set_delete_method(DeleteMethod::NsFileManager);
+        let receipt = view.transfer(paths, |p| context.delete(p).map_err(|e| e.to_string()))?;
+        slot.0 += 1;
+        Ok(json!({"receipt":receipt,"view":slot.1.as_ref().unwrap().output(slot.0)}))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(ScanState::default())
+        .manage(State::default())
         .invoke_handler(tauri::generate_handler![
             run_scan,
             stop_scan,
             reveal_in_finder,
+            selection_bytes,
             trash_paths
         ])
         .run(tauri::generate_context!())
@@ -230,25 +201,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
-
     #[test]
-    fn scanner_does_not_count_symlink_targets() {
-        let base = std::env::temp_dir().join(format!(
-            "spaceglance-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let selected = base.join("selected");
-        fs::create_dir_all(&selected).unwrap();
-        let outside = base.join("outside");
-        fs::write(&outside, vec![1_u8; 1024 * 1024]).unwrap();
-        symlink(&outside, selected.join("link")).unwrap();
-        let (bytes, _) = allocated_bytes(&selected, &AtomicBool::new(false));
-        fs::remove_dir_all(&base).unwrap();
-        assert_eq!(bytes, 0);
+    fn old_session_cannot_access_new_results() {
+        let mut state = (7, None);
+        assert!(checked(&mut state, 6)
+            .err()
+            .unwrap()
+            .contains("current scan"));
+        assert!(checked(&mut state, 7).is_err());
     }
 }

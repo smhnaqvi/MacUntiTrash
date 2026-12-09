@@ -1,0 +1,324 @@
+use super::*;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::process::Command;
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "sg-test-{}-{:?}-{}",
+            std::process::id(),
+            std::thread::current().id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/make-fixture.py");
+        assert!(Command::new("python3")
+            .arg(script)
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success());
+        Self(root)
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::set_permissions(
+            self.0.join("Workspace/ورودی build/denied"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+#[test]
+fn drill_down_requires_context_and_rejects_mixed_personal_data() {
+    let f = Fixture::new();
+    let workspace = f.0.join("Workspace");
+    let project = workspace.join("ورودی build");
+    let top = View::browse(&workspace, &workspace, &ACTIVE).unwrap();
+    assert_eq!(top.entries.len(), 1);
+    assert!(top.skipped >= 1);
+    let view = top.navigate(&project, &ACTIVE).unwrap();
+    assert!(view.links > 0);
+    assert!(!view.known(&project.join("link")));
+    assert!(view.entries[&project.join("sparse")].size.bytes < 100 * 1024 * 1024);
+    assert!(view
+        .navigate(&project.join("Photos.photoslibrary"), &ACTIVE)
+        .is_err());
+    assert!(View::browse(
+        &project.join("Photos.photoslibrary/Originals"),
+        &project.join("Photos.photoslibrary/Originals"),
+        &ACTIVE
+    )
+    .is_err());
+    let personal = view.navigate(&project.join("Personal"), &ACTIVE).unwrap();
+    assert_eq!(
+        personal.entries[&project.join("Personal/incremental")].kind,
+        Kind::Folder
+    );
+    assert_eq!(
+        personal.entries[&project.join("Personal/Original film.mov")].kind,
+        Kind::File
+    );
+    let profile = project.join("target/debug");
+    let output = profile.join("incremental");
+    let mut builds = View::browse(&workspace, &profile, &ACTIVE).unwrap();
+    assert_eq!(builds.entries[&output].kind, Kind::Build);
+    fs::write(output.join("Only draft.txt"), b"keep").unwrap();
+    let report = builds
+        .transfer(vec![output.clone()], |_| panic!("Changed tree"))
+        .unwrap();
+    assert_eq!(report["count"], 0);
+    let mixed = builds.navigate(&profile, &ACTIVE).unwrap();
+    assert_eq!(mixed.entries[&output].kind, Kind::Folder);
+    assert!(mixed.selection(&[output]).is_err());
+}
+#[test]
+fn links_scopes_and_partial_retry() {
+    let f = Fixture::new();
+    let batch = f.0.join("Batch");
+    let first = batch.join("Checked file");
+    let second = batch.join("Changed file");
+    let alias = batch.join("Hard link");
+    fs::hard_link(&first, &alias).unwrap();
+    symlink(&f.0, batch.join("Outside")).unwrap();
+    let mut view = View::browse(&batch, &batch, &ACTIVE).unwrap();
+    let bytes = fs::metadata(&first).unwrap().blocks() * 512;
+    assert_eq!(
+        view.selection(&[first.clone(), alias.clone()]).unwrap(),
+        bytes
+    );
+    assert!(view.selection(&[first.clone(), first.clone()]).is_err());
+    assert!(view.selection(&[batch.clone(), first.clone()]).is_err());
+    assert!(view.selection(&[f.0.join("alpha/Studio.app")]).is_err());
+    assert!(!view.known(&batch.join("Outside")));
+    fs::write(&second, b"changed").unwrap();
+    let report = view
+        .transfer(vec![first.clone(), second.clone()], |p| {
+            fs::rename(p, f.0.join("moved")).map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert_eq!(report["count"], 1);
+    assert_eq!(report["bytes"], bytes);
+    assert!(report["results"][1]["error"].is_string());
+    assert!(!first.exists() && second.exists() && alias.exists());
+    let mut retry = view.navigate(&batch, &ACTIVE).unwrap();
+    assert!(retry.selection(&[first]).is_err());
+    assert_eq!(
+        retry
+            .transfer(vec![second], |_| Err("Access denied".into()))
+            .unwrap()["count"],
+        0
+    );
+}
+#[test]
+fn application_identity_and_retained_data() {
+    let f = Fixture::new();
+    let app = f.0.join("alpha/Studio.app");
+    let library = f.0.join("Library");
+    let beta = f.0.join("beta/Studio.app");
+    let cache = library.join("Caches/org.alpha.studio");
+    let prefs = library.join("Preferences/org.alpha.studio.plist");
+    let store = library.join("Application Support/org.alpha.studio");
+    let shared = library.join("Group Containers/group.org.studio");
+    let container = library.join("Containers/org.alpha.studio");
+    fs::create_dir_all(&container).unwrap();
+    let mut view = View::application(&app, Some(&library), &ACTIVE).unwrap();
+    assert_eq!(view.entries.len(), 5);
+    assert_eq!(view.entries[&store].kind, Kind::Data);
+    assert_eq!(view.entries[&container].kind, Kind::Container);
+    assert!(!view.known(&beta) && !view.known(&shared));
+    fs::write(cache.join("tile"), b"changed").unwrap();
+    let report = view
+        .transfer(vec![app.clone(), cache.clone()], |_| {
+            panic!("Keep bundle for retry")
+        })
+        .unwrap();
+    assert_eq!(report["count"], 0);
+    let mut view = View::application(&app, Some(&library), &ACTIVE).unwrap();
+    let report = view
+        .transfer(vec![app.clone(), cache.clone()], |p| {
+            fs::rename(p, f.0.join(p.file_name().unwrap())).map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert_eq!(report["count"], 2);
+    assert!(prefs.exists() && container.exists() && store.join("only-copy").exists());
+    assert!(
+        beta.exists()
+            && shared.join("Shared project").exists()
+            && library.join("Caches/org.beta.studio/tile").exists()
+    );
+    assert!(!view.entries[&store].selectable);
+    fs::write(beta.join("Contents/Uninstall tool"), b"").unwrap();
+    let guarded = View::application(&beta, Some(&library), &ACTIVE).unwrap();
+    assert!(guarded.entries.values().all(|e| !e.selectable));
+}
+#[test]
+fn stopped_scan_has_no_actionable_result() {
+    let f = Fixture::new();
+    assert!(View::browse(&f.0, &f.0, &AtomicBool::new(true)).is_err());
+}
+
+/// SG_BENCH_FIXTURE is a directory created by make-fixture.py --stress.
+#[test]
+#[ignore = "requires an explicit synthetic benchmark directory"]
+fn profile_fixture() {
+    use std::time::{Duration, Instant};
+    let root = PathBuf::from(std::env::var("SG_BENCH_FIXTURE").unwrap())
+        .canonicalize()
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    for name in ["Workspace", "Stress"] {
+        let path = root.join(name);
+        for _ in 0..3 {
+            let time = Instant::now();
+            let view = View::browse(&path, &path, &cancel).unwrap();
+            let rows = view.output(1)["rows"].as_array().unwrap().len();
+            println!(
+                "engine {name} rows={rows} us={}",
+                time.elapsed().as_micros()
+            );
+        }
+    }
+    let path = root.join("Stress");
+    for _ in 0..3 {
+        std::thread::scope(|s| {
+            cancel.store(false, Ordering::Relaxed);
+            let worker = s.spawn(|| View::browse(&path, &path, &cancel));
+            std::thread::sleep(Duration::from_millis(1));
+            let time = Instant::now();
+            cancel.store(true, Ordering::Relaxed);
+            assert!(worker.join().unwrap().is_err());
+            println!("engine stop {} us", time.elapsed().as_micros());
+        });
+    }
+}
+
+#[test]
+fn shared_blocks_across_reviewed_directories_and_cloud_placeholders() {
+    let f = Fixture::new();
+    let app = f.0.join("alpha/Studio.app");
+    let lib = f.0.join("Library");
+    let cache = lib.join("Caches/org.alpha.studio");
+    let data = lib.join("Application Support/org.alpha.studio");
+    let tile = cache.join("tile");
+    fs::hard_link(&tile, data.join("tile alias")).unwrap();
+    let view = View::application(&app, Some(&lib), &ACTIVE).unwrap();
+    let expected = (fs::metadata(&tile).unwrap().blocks()
+        + fs::metadata(data.join("only-copy")).unwrap().blocks())
+        * 512;
+    assert_eq!(view.selection(&[cache, data]).unwrap(), expected);
+    let batch = f.0.join("Batch");
+    let cloud = batch.join(".archived.icloud");
+    fs::write(&cloud, b"placeholder").unwrap();
+    let view = View::browse(&batch, &batch, &ACTIVE).unwrap();
+    assert!(view.skipped > 0 && !view.known(&cloud));
+}
+
+#[test]
+fn library_rescan_requires_same_bundle_identity() {
+    let f = Fixture::new();
+    let app = f.0.join("alpha/Studio.app");
+    let view = View::application(&app, None, &ACTIVE).unwrap();
+    assert!(view.same_application());
+    fs::copy(
+        f.0.join("beta/Studio.app/Contents/Info.plist"),
+        app.join("Contents/Info.plist"),
+    )
+    .unwrap();
+    assert!(!view.same_application() && !view.owner_current());
+}
+
+#[test]
+fn exploration_keeps_only_explicit_picks_and_their_original_snapshot() {
+    let f = Fixture::new();
+    let root = f.0.join("Batch");
+    let child = root.join("Inner");
+    fs::create_dir(&child).unwrap();
+    let picked = root.join("Checked file");
+    let untouched = root.join("Changed file");
+    let local_file = child.join("local");
+    fs::hard_link(&picked, &local_file).unwrap();
+    let parent = View::browse(&root, &root, &ACTIVE).unwrap();
+    let mut inner = parent.navigate(&child, &ACTIVE).unwrap();
+    inner
+        .keep_picks(&parent, std::slice::from_ref(&picked))
+        .unwrap();
+    assert!(inner.selection(&[untouched]).is_err());
+    assert_eq!(
+        inner.selection(&[picked.clone(), local_file]).unwrap(),
+        fs::metadata(&picked).unwrap().blocks() * 512
+    );
+    fs::write(&picked, b"changed after original pick").unwrap();
+    let mut back = inner.navigate(&root, &ACTIVE).unwrap();
+    back.keep_picks(&inner, std::slice::from_ref(&picked))
+        .unwrap();
+    let receipt = back
+        .transfer(vec![picked], |_| panic!("stale pick moved"))
+        .unwrap();
+    assert_eq!(receipt["count"], 0);
+}
+
+#[test]
+fn coverage_identifies_the_unreadable_fixture_location() {
+    let f = Fixture::new();
+    let root = f.0.join("Workspace");
+    let view = View::browse(&root, &root, &ACTIVE).unwrap();
+    assert!(view.omitted.contains(&root.join("ورودی build/denied")));
+}
+
+#[test]
+fn failed_offscreen_picks_reopen_only_the_original_location() {
+    let f = Fixture::new();
+    let root = f.0.join("Batch");
+    let inner = root.join("Inner");
+    fs::create_dir(&inner).unwrap();
+    let edited = root.join("Changed file");
+    let missing = root.join("Checked file");
+    let paths = vec![edited.clone(), missing.clone()];
+    let origin = View::browse(&root, &root, &ACTIVE).unwrap();
+    let mut child = origin.navigate(&inner, &ACTIVE).unwrap();
+    child.keep_picks(&origin, &paths).unwrap();
+    fs::write(&edited, b"new contents").unwrap();
+    fs::remove_file(&missing).unwrap();
+    let report = child
+        .transfer(paths, |_| panic!("Changed pick moved"))
+        .unwrap();
+    assert_eq!(report["count"], 0);
+    assert_eq!(report["results"][0]["inPlace"], true);
+    assert_eq!(report["results"][1]["inPlace"], false);
+    assert!(child.review_failure(&f.0.join("Library"), &ACTIVE).is_err());
+    let retry = child.review_failure(&edited, &ACTIVE).unwrap();
+    assert_eq!(retry.folder, root);
+    assert!(retry.entries[&edited].selectable && !retry.known(&missing));
+}
+
+#[test]
+fn moving_a_selected_folder_while_inside_it_returns_to_the_root() {
+    let f = Fixture::new();
+    let root = f.0.join("Workspace");
+    let profile = root.join("ورودی build/target/debug");
+    let output = profile.join("incremental");
+    let parent = View::browse(&root, &profile, &ACTIVE).unwrap();
+    let mut child = parent.navigate(&output, &ACTIVE).unwrap();
+    let paths = vec![output.clone()];
+    child.keep_picks(&parent, &paths).unwrap();
+    let bytes = child.update_selection(&paths).unwrap();
+    let receipt = child
+        .transfer(paths, |p| {
+            fs::rename(p, f.0.join("reviewed output")).map_err(|error| error.to_string())
+        })
+        .unwrap();
+    assert_eq!(receipt["count"], 1);
+    assert_eq!(receipt["bytes"], bytes);
+    assert_eq!(child.folder, root);
+    assert!(!output.exists() && !child.known(&output));
+    assert!(root
+        .join("ورودی build/Personal/Original film.mov")
+        .is_file());
+}
