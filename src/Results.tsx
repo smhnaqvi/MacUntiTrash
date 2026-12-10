@@ -413,7 +413,7 @@ export default function Results({
         </div>
         <div className="location-text">
           <h1 id="result-heading" tabIndex={-1} dir="auto">
-            {basename(view.folder)}
+            {view.folder === "/" ? "Startup disk" : basename(view.folder)}
           </h1>
           <div className="location-path" title={view.folder} dir="ltr">
             {view.folder}

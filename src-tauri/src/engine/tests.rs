@@ -2,6 +2,20 @@ use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
 
+#[test]
+fn startup_scan_includes_data_firmlinks_but_excludes_mounts() {
+    let disk = StartupDisk {
+        system: 1,
+        data: Some(2),
+    };
+    assert!(disk.allows(Path::new("/System/Applications"), 1));
+    assert!(disk.allows(Path::new("/Users/account"), 2));
+    assert!(disk.allows(Path::new("/usr/local"), 2));
+    assert!(!disk.allows(Path::new("/System/Volumes/Data/Users"), 2));
+    assert!(!disk.allows(Path::new("/Volumes/External"), 2));
+    assert!(!disk.allows(Path::new("/Users/account/mounted"), 3));
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -35,6 +49,23 @@ impl Drop for Fixture {
     }
 }
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[test]
+fn scan_progress_reports_the_folders_that_were_opened() {
+    let fixture = Fixture::new();
+    let workspace = fixture.0.join("Workspace");
+    let mut folders = Vec::new();
+    View::browse_with_progress(&workspace, &workspace, &ACTIVE, &mut |folder| {
+        folders.push(folder.to_path_buf());
+    })
+    .unwrap();
+    assert_eq!(folders.first(), Some(&workspace));
+    assert!(folders.iter().any(|folder| folder != &workspace));
+    assert!(folders
+        .iter()
+        .all(|folder| folder.starts_with(&workspace) && folder.is_dir()));
+}
+
 #[test]
 fn drill_down_requires_context_and_rejects_mixed_personal_data() {
     let f = Fixture::new();

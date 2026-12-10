@@ -1,12 +1,13 @@
 mod engine;
 use engine::View;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, MutexGuard,
 };
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use trash::macos::{DeleteMethod, TrashContextExtMacos};
@@ -73,13 +74,36 @@ async fn run_scan(
                     {
                         return Err("Choose the original item.".into());
                     }
-                    Some(picked.canonicalize().map_err(|e| e.to_string())?)
+                    let picked = picked.canonicalize().map_err(|e| e.to_string())?;
+                    Some(picked)
                 }
                 _ => None,
             };
             let _ = app.emit("scan-started", &request);
+            let mut last_update: Option<Instant> = None;
+            let mut report_folder = |folder: &Path| {
+                let now = Instant::now();
+                if last_update
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(150))
+                {
+                    last_update = Some(now);
+                    let _ = app.emit(
+                        "scan-folder",
+                        json!({
+                            "request": request,
+                            "path": folder.to_string_lossy(),
+                        }),
+                    );
+                }
+            };
             let view = match (mode.as_str(), selected) {
-                ("folder", Some(p)) => View::browse(&p, &p, &cancel)?,
+                ("mac", None) => {
+                    let root = Path::new("/");
+                    View::browse_with_progress(root, root, &cancel, &mut report_folder)?
+                }
+                ("folder", Some(p)) => {
+                    View::browse_with_progress(&p, &p, &cancel, &mut report_folder)?
+                }
                 ("app", Some(p)) => View::application(&p, None, &cancel)?,
                 ("library", Some(p)) => {
                     let old = checked(&mut slot, session)?;
@@ -90,7 +114,11 @@ async fn run_scan(
                 }
                 ("browse", None) => {
                     let old = checked(&mut slot, session)?;
-                    let mut next = old.navigate(&path.ok_or("Missing folder.")?, &cancel)?;
+                    let mut next = old.navigate_with_progress(
+                        &path.ok_or("Missing folder.")?,
+                        &cancel,
+                        &mut report_folder,
+                    )?;
                     next.keep_picks(old, preserve.as_deref().unwrap_or_default())?;
                     next
                 }
@@ -99,7 +127,7 @@ async fn run_scan(
                     if old.app_id.is_some() {
                         View::application(&old.root, old.library.as_deref(), &cancel)?
                     } else {
-                        old.navigate(&old.folder, &cancel)?
+                        old.navigate_with_progress(&old.folder, &cancel, &mut report_folder)?
                     }
                 }
                 ("retry", None) => {

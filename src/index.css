@@ -261,56 +261,112 @@ button.primary:disabled, button.danger:disabled, button.quiet:disabled {
 .start {
   min-height: 100%;
   display: grid;
-  place-items: center;
-  padding: 28px 20px;
+  grid-template-rows: 1fr auto 1fr;
+  justify-items: center;
+  align-items: start;
+  padding: 18px 20px;
 }
-.start-content { width: min(100%, 408px); text-align: center; }
-.start-icon { width: 90px; height: 90px; margin: 0 auto 15px; }
 .start h1 {
-  margin: 0;
+  align-self: end;
+  margin: 0 0 25px;
   color: var(--ink);
-  font-size: clamp(26px, 4vw, 34px);
+  font-size: clamp(24px, 5vh, 32px);
   font-weight: 680;
-  line-height: 1.12;
-  letter-spacing: -.038em;
+  letter-spacing: -.035em;
+}
+button.start-scan {
+  grid-row: 2;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 7px;
+  width: clamp(120px, 28vh, 170px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -.02em;
+  box-shadow: 0 0 0 5px var(--bg), 0 0 0 6px var(--line);
+}
+button.start-scan:focus-visible { outline-offset: 9px; }
+button.start-scan.is-scanning {
+  background: var(--tint);
+  color: var(--ink);
+  border-color: var(--accent);
+}
+.scan-symbol {
+  width: 34px;
+  height: 34px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.scan-symbol::before {
+  content: "";
+  width: 21px;
+  height: 21px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  opacity: .65;
+}
+.scan-symbol > span {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
 }
 .start p {
-  max-width: 39ch;
-  margin: 10px auto 19px;
+  grid-row: 3;
+  margin: 22px 0 0;
   color: var(--muted);
-  font-size: 15px;
-  line-height: 1.48;
-}
-button.start-choose {
-  gap: 8px;
-  padding: 8px 17px;
-  min-height: 37px;
   font-size: 14px;
+  text-align: center;
 }
-.start-app {
+.scan-status {
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  width: min(100%, 310px);
-  margin: 30px auto 0;
-  padding: 14px 4px 1px;
+  gap: 18px;
+  padding: 11px clamp(16px, 2.5vw, 32px);
+  background: var(--surface);
   border-top: 1px solid var(--line);
-  text-align: start;
 }
-.start-app-copy { display: grid; gap: 2px; }
-.start-app-copy strong { font-size: 14px; font-weight: 600; }
-.start-app-copy > span { color: var(--muted); font-size: 12px; }
-.start-app > svg { flex: none; color: var(--muted); }
-.start-app:hover:enabled strong, .start-app:hover:enabled > svg { color: var(--accent); }
-.start-app:disabled { color: var(--disabled-ink); }
+.scan-status-copy { flex: 1; min-width: 0; }
+.scan-status strong { font-weight: 650; }
+.scan-path {
+  margin: 2px 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font: 12px/1.4 ui-monospace, Menlo, monospace;
+}
+.scan-track {
+  overflow: hidden;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--tint);
+}
+.scan-track::before {
+  content: "";
+  display: block;
+  width: 28%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .scan-track::before { animation: scan-travel 1.65s ease-in-out infinite alternate; }
+  @keyframes scan-travel {
+    from { transform: translateX(0); }
+    to { transform: translateX(257%); }
+  }
+}
 
 @media (max-height: 510px) {
-  .start { padding-block: 14px; }
-  .start-icon { width: 64px; height: 64px; margin-bottom: 8px; }
-  .start h1 { font-size: 28px; }
-  .start p { margin-block: 6px 12px; }
-  .start-app { margin-top: 16px; padding-top: 10px; }
   .modal { padding: 15px 19px; }
 }
 

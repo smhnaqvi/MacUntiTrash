@@ -91,7 +91,31 @@ fn compiler_file(path: &Path) -> bool {
         ) || name.ends_with(".o")
             || name.ends_with(".pre-lto.bc"))
 }
+struct StartupDisk {
+    system: u64,
+    data: Option<u64>,
+}
+
+impl StartupDisk {
+    fn allows(&self, path: &Path, device: u64) -> bool {
+        // The user-facing tree already exposes the Data volume through firmlinks.
+        // Skip its backing mount and mounts belonging to other disks.
+        !path.starts_with("/System/Volumes")
+            && !path.starts_with("/Volumes")
+            && (device == self.system || self.data == Some(device))
+    }
+}
+
 fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
+    measure_in_scope(path, cancel, None, &mut |_| {})
+}
+
+fn measure_in_scope(
+    path: &Path,
+    cancel: &AtomicBool,
+    startup: Option<&StartupDisk>,
+    report_folder: &mut dyn FnMut(&Path),
+) -> Result<Measure, String> {
     let mut result = Measure::default();
     let mut digest = DefaultHasher::new();
     let dev = local(path)?.dev();
@@ -118,7 +142,9 @@ fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
             m.blocks(),
         )
             .hash(&mut digest);
-        if m.dev() != dev || unavailable(&entry, &m) {
+        if !startup.map_or(m.dev() == dev, |disk| disk.allows(&entry, m.dev()))
+            || unavailable(&entry, &m)
+        {
             record_skip(&mut result.skipped, &mut result.omitted, &entry);
             continue;
         }
@@ -143,6 +169,7 @@ fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
                 record_skip(&mut result.skipped, &mut result.omitted, &entry);
                 continue;
             };
+            report_folder(&entry);
             let start = pending.len();
             for child in entries {
                 if cancel.load(Ordering::Relaxed) {
@@ -331,8 +358,20 @@ impl View {
         cancel: &AtomicBool,
         allowed: bool,
     ) -> Result<(), String> {
+        self.add_in_scope(path, kind, cancel, allowed, None, &mut |_| {})
+    }
+
+    fn add_in_scope(
+        &mut self,
+        path: PathBuf,
+        kind: Kind,
+        cancel: &AtomicBool,
+        allowed: bool,
+        startup: Option<&StartupDisk>,
+        report_folder: &mut dyn FnMut(&Path),
+    ) -> Result<(), String> {
         let m = local(&path)?;
-        let size = measure(&path, cancel)?;
+        let size = measure_in_scope(&path, cancel, startup, report_folder)?;
         self.skipped += size.skipped;
         self.omitted
             .extend(size.omitted.iter().take(24 - self.omitted.len()).cloned());
@@ -357,13 +396,34 @@ impl View {
         Ok(())
     }
     pub fn browse(root: &Path, folder: &Path, cancel: &AtomicBool) -> Result<Self, String> {
+        Self::browse_with_progress(root, folder, cancel, &mut |_| {})
+    }
+
+    pub fn browse_with_progress(
+        root: &Path,
+        folder: &Path,
+        cancel: &AtomicBool,
+        report_folder: &mut dyn FnMut(&Path),
+    ) -> Result<Self, String> {
         if !folder.starts_with(root) || within_package(folder) {
             return Err("Choose a folder outside a package.".into());
         }
         let mut view = Self::new(root, folder)?;
+        let startup = (root == Path::new("/")).then(|| StartupDisk {
+            system: view.root_id.0,
+            data: local(Path::new("/System/Volumes/Data"))
+                .ok()
+                .map(|m| m.dev()),
+        });
+        if startup.is_some() {
+            view.note =
+                "Startup disk scan. Choose a specific folder to review items for Trash.".into();
+        }
         let protected =
             protected(folder) || folder.components().any(|c| c.as_os_str() == "Library");
-        for item in fs::read_dir(folder).map_err(|e| e.to_string())? {
+        let items = fs::read_dir(folder).map_err(|e| e.to_string())?;
+        report_folder(folder);
+        for item in items {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
             }
@@ -384,7 +444,12 @@ impl View {
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
                 continue;
             };
-            if m.dev() != view.folder_id.0 {
+            if !startup
+                .as_ref()
+                .map_or(m.dev() == view.folder_id.0, |disk| {
+                    disk.allows(&path, m.dev())
+                })
+            {
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
                 continue;
             }
@@ -400,8 +465,18 @@ impl View {
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
                 continue;
             };
-            let allowed = !protected && !self::protected(&path);
-            if view.add(path.clone(), kind, cancel, allowed).is_err() {
+            let allowed = startup.is_none() && !protected && !self::protected(&path);
+            if view
+                .add_in_scope(
+                    path.clone(),
+                    kind,
+                    cancel,
+                    allowed,
+                    startup.as_ref(),
+                    report_folder,
+                )
+                .is_err()
+            {
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
             }
         }
@@ -410,7 +485,17 @@ impl View {
         }
         Ok(view)
     }
+    #[cfg(test)]
     pub fn navigate(&self, path: &Path, cancel: &AtomicBool) -> Result<Self, String> {
+        self.navigate_with_progress(path, cancel, &mut |_| {})
+    }
+
+    pub fn navigate_with_progress(
+        &self,
+        path: &Path,
+        cancel: &AtomicBool,
+        report_folder: &mut dyn FnMut(&Path),
+    ) -> Result<Self, String> {
         if self.app_id.is_some()
             || key(&local(&self.root)?) != self.root_id
             || key(&local(&self.folder)?) != self.folder_id
@@ -427,7 +512,7 @@ impl View {
         {
             return Err("Choose a displayed folder.".into());
         }
-        Self::browse(&self.root, path, cancel)
+        Self::browse_with_progress(&self.root, path, cancel, report_folder)
     }
     pub fn application(
         app: &Path,

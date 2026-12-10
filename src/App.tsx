@@ -7,7 +7,7 @@ import ReviewDialog from "./ReviewDialog";
 import { ROWS_PER_PAGE, size } from "./model";
 import type { Receipt, Row, View } from "./model";
 
-type Mode = "app" | "folder" | "library" | "browse" | "refresh" | "retry";
+type Mode = "app" | "mac" | "folder" | "library" | "browse" | "refresh" | "retry";
 interface Position {
   page: number;
   inspected: string | null;
@@ -89,6 +89,7 @@ export default function App() {
   const [pickedRows, setPickedRows] = useState<Row[]>([]);
   const [bytes, setBytes] = useState(0);
   const [phase, setPhase] = useState("");
+  const [scanFolder, setScanFolder] = useState("");
   const [message, setMessage] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -117,13 +118,18 @@ export default function App() {
     [receipt],
   );
   const busy = Boolean(phase);
+  const scanning = phase === "Scanning";
 
   useEffect(() => {
     const listener = listen<string>("scan-started", (event) => {
       if (request.current === event.payload) setPhase("Scanning");
     });
+    const folders = listen<{ request: string; path: string }>("scan-folder", ({ payload }) => {
+      if (request.current === payload.request) setScanFolder(payload.path);
+    });
     return () => {
       void listener.then((dispose) => dispose());
+      void folders.then((dispose) => dispose());
     };
   }, []);
   useLayoutEffect(() => {
@@ -168,6 +174,7 @@ export default function App() {
     } finally {
       inFlight.current = false;
       request.current = "";
+      setScanFolder("");
       setPhase("");
     }
   }
@@ -183,7 +190,7 @@ export default function App() {
         : inspected,
     };
     void act(
-      browsing || mode === "refresh" || mode === "retry"
+      browsing || mode === "mac" || mode === "refresh" || mode === "retry"
         ? "Preparing scan"
         : "Choosing",
       async () => {
@@ -294,24 +301,23 @@ export default function App() {
             />
             SpaceGlance
           </span>
-          {view && (
-            <nav className="toolbar-actions" aria-label="Start another review">
-              <button disabled={busy} onClick={() => scan("folder")}>
-                Choose folder…
+          <nav className="toolbar-actions" aria-label="Scan and review">
+            {view && (
+              <button disabled={busy} onClick={() => scan("mac")}>
+                Scan Mac
               </button>
-              <button disabled={busy} onClick={() => scan("app")}>
-                Review an app…
-              </button>
-            </nav>
-          )}
+            )}
+            <button disabled={busy} onClick={() => scan("folder")}>
+              Scan a folder…
+            </button>
+            <button disabled={busy} onClick={() => scan("app")}>
+              Review an app…
+            </button>
+          </nav>
         </header>
         <main className="workspace" ref={main}>
           {!view ? (
-            <Start
-              busy={busy}
-              onFolder={() => scan("folder")}
-              onApp={() => scan("app")}
-            />
+            <Start busy={busy} scanning={scanning} onScan={() => scan("mac")} />
           ) : (
             <>
               {receipt && (
@@ -353,10 +359,20 @@ export default function App() {
               : message}
           </div>
         )}
-        {busy && (
+        {scanning ? (
+          <section className="scan-status" aria-label="Scan progress">
+            <div className="scan-status-copy">
+              <strong role="status">Scanning files…</strong>
+              <div className="scan-path" dir="ltr" title={scanFolder}>
+                {scanFolder || "Reading storage…"}
+              </div>
+              <div className="scan-track" aria-hidden="true" />
+            </div>
+            <button className="quiet" onClick={stop}>Stop scan</button>
+          </section>
+        ) : busy && (
           <div className="notice" role="status">
             {phase}…
-            {phase === "Scanning" && <button onClick={stop}>Stop scan</button>}
           </div>
         )}
         {view && (
