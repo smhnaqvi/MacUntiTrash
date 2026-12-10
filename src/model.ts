@@ -1,4 +1,9 @@
 export const ROWS_PER_PAGE = 100;
+export interface VolumeStats {
+  total: number;
+  used: number;
+  available: number;
+}
 export interface Row {
   path: string;
   name: string;
@@ -22,6 +27,7 @@ export interface View {
   links: number;
   omitted: string[];
   selectedBytes?: number;
+  volume?: VolumeStats | null;
   note: string;
 }
 export interface Receipt {

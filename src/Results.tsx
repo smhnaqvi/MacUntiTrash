@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useRef, useState } from "react";
 import { ROWS_PER_PAGE as PAGE, size } from "./model";
-import type { Row, View } from "./model";
+import type { Row, View, VolumeStats } from "./model";
 import "./results.css";
 
 interface ResultsProps {
@@ -286,6 +286,31 @@ function Composition({
   );
 }
 
+function VolumeSummary({ volume }: { volume: VolumeStats | null }) {
+  if (!volume) return <p className="volume-unavailable">Volume information unavailable.</p>;
+  const amounts = [
+    { label: "Used", bytes: volume.used },
+    { label: "Available", bytes: volume.available },
+    { label: "Other", bytes: volume.total - volume.used - volume.available },
+  ];
+  return (
+    <details className="volume-summary">
+      <summary>Volume capacity · {size(volume.available)} available of {size(volume.total)}</summary>
+      <div className="volume-meter" aria-hidden="true">
+        {amounts.map(({ label, bytes }) => (
+          <span key={label} style={{ width: (bytes / volume.total) * 100 + "%" }} />
+        ))}
+      </div>
+      <ul className="volume-legend">
+        {amounts.map(({ label, bytes }) => (
+          <li key={label}><i aria-hidden="true" />{label} <strong>{size(bytes)}</strong></li>
+        ))}
+      </ul>
+      <p>Shared APFS storage and system reserves can affect the Other total.</p>
+    </details>
+  );
+}
+
 function ScopeNotice({ view }: { view: View }) {
   if (!view.skipped && !view.links) return null;
   return (
@@ -472,6 +497,7 @@ export default function Results({
           {view.note && <p className="scope-note">{view.note}</p>}
         </section>
       )}
+      {!isApp && view.volume !== undefined && <VolumeSummary volume={view.volume} />}
       {!isApp && (
         <Composition
           key={view.session}

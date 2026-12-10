@@ -1,6 +1,8 @@
 mod engine;
 use engine::View;
 use serde_json::{json, Value};
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
@@ -32,6 +34,56 @@ fn checked(state: &mut (u64, Option<View>), session: u64) -> Result<&mut View, S
         .1
         .as_mut()
         .ok_or("Choose a folder or application.".into())
+}
+
+fn volume_breakdown(
+    blocks: u64,
+    free: u64,
+    available: u64,
+    block_size: u64,
+) -> Result<(u64, u64, u64), String> {
+    if blocks == 0 || block_size == 0 || free > blocks || available > free {
+        return Err("Inconsistent volume information".into());
+    }
+    let bytes = |count: u64| {
+        count
+            .checked_mul(block_size)
+            .ok_or_else(|| "Volume size exceeds supported range".to_string())
+    };
+    Ok((bytes(blocks)?, bytes(blocks - free)?, bytes(available)?))
+}
+
+fn read_volume_stats(root: &Path) -> Result<(u64, u64, u64), String> {
+    let path = CString::new(root.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path is NUL-terminated and stats points to writable memory.
+    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    // SAFETY: statvfs returned success and initialized stats.
+    let stats = unsafe { stats.assume_init() };
+    volume_breakdown(
+        stats.f_blocks as u64,
+        stats.f_bfree as u64,
+        stats.f_bavail as u64,
+        stats.f_frsize as u64,
+    )
+}
+
+fn output_with_volume(view: &View, session: u64) -> Value {
+    let mut output = view.output(session);
+    if view.app_id.is_none() {
+        let data = Path::new("/System/Volumes/Data");
+        let volume = if view.folder == Path::new("/") && data.is_dir() {
+            data
+        } else {
+            &view.folder
+        };
+        output["volume"] = read_volume_stats(volume).ok().map_or(Value::Null, |(total, used, available)| {
+            json!({"total": total, "used": used, "available": available})
+        });
+    }
+    output
 }
 
 #[tauri::command]
@@ -144,7 +196,7 @@ async fn run_scan(
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
             }
-            let mut output = view.output(slot.0 + 1);
+            let mut output = output_with_volume(&view, slot.0 + 1);
             if mode == "retry" {
                 output["selectedBytes"] =
                     json!(view.selection(preserve.as_deref().unwrap_or_default())?);
@@ -206,7 +258,7 @@ async fn trash_paths(app: AppHandle, session: u64, paths: Vec<PathBuf>) -> Resul
         context.set_delete_method(DeleteMethod::NsFileManager);
         let receipt = view.transfer(paths, |p| context.delete(p).map_err(|e| e.to_string()))?;
         slot.0 += 1;
-        Ok(json!({"receipt":receipt,"view":slot.1.as_ref().unwrap().output(slot.0)}))
+        Ok(json!({"receipt":receipt,"view":output_with_volume(slot.1.as_ref().unwrap(), slot.0)}))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -237,5 +289,18 @@ mod tests {
             .unwrap()
             .contains("current scan"));
         assert!(checked(&mut state, 7).is_err());
+    }
+    #[test]
+    fn volume_stats_keep_unavailable_space_separate() {
+        let (total, used, available) =
+            volume_breakdown(239_362_496, 52_562_496, 11_360_000, 1024).unwrap();
+        assert!(total > used + available);
+        assert_eq!(total - used - available, 41_202_496 * 1024);
+    }
+
+    #[test]
+    fn reads_volume_stats_for_a_local_folder() {
+        let (total, used, available) = read_volume_stats(&std::env::temp_dir()).unwrap();
+        assert!(total > 0 && used <= total && available <= total - used);
     }
 }
