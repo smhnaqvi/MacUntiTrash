@@ -223,7 +223,7 @@ impl Kind {
         !matches!(self, Self::Folder | Self::Package)
     }
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Entry {
     size: Measure,
     kind: Kind,
@@ -247,6 +247,7 @@ pub struct View {
     pub skipped: usize,
     pub links: usize,
     pub note: String,
+    pub volume_snapshot: Option<Value>,
 }
 fn protected(path: &Path) -> bool {
     [
@@ -349,6 +350,7 @@ impl View {
             skipped: 0,
             links: 0,
             note: String::new(),
+            volume_snapshot: None,
         })
     }
     fn add(
@@ -496,6 +498,10 @@ impl View {
         cancel: &AtomicBool,
         report_folder: &mut dyn FnMut(&Path),
     ) -> Result<Self, String> {
+        self.check_destination(path)?;
+        Self::browse_with_progress(&self.root, path, cancel, report_folder)
+    }
+    pub fn check_destination(&self, path: &Path) -> Result<(), String> {
         if self.app_id.is_some()
             || key(&local(&self.root)?) != self.root_id
             || key(&local(&self.folder)?) != self.folder_id
@@ -512,7 +518,31 @@ impl View {
         {
             return Err("Choose a displayed folder.".into());
         }
-        Self::browse_with_progress(&self.root, path, cancel, report_folder)
+        if within_package(path) {
+            return Err("Choose a folder outside a package.".into());
+        }
+        Ok(())
+    }
+    pub fn current_folder_identity(&self) -> bool {
+        local(&self.folder).is_ok_and(|m| key(&m) == self.folder_id)
+    }
+    pub fn park(&mut self) {
+        self.retained.clear();
+        self.retry_parents.clear();
+    }
+    pub fn same_listing(&self, other: &Self) -> bool {
+        self.folder_id == other.folder_id
+            && self.root_id == other.root_id
+            && self.entries == other.entries
+            && self.omitted == other.omitted
+            && self.skipped == other.skipped
+            && self.links == other.links
+    }
+    pub fn snapshot_units(&self) -> usize {
+        self.entries
+            .values()
+            .map(|e| 1 + e.size.shared.len() + e.size.omitted.len())
+            .sum()
     }
     pub fn application(
         app: &Path,

@@ -1,5 +1,7 @@
 mod engine;
+mod navigation;
 use engine::View;
+use navigation::Navigation;
 use serde_json::{json, Value};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
@@ -17,6 +19,7 @@ use trash::macos::{DeleteMethod, TrashContextExtMacos};
 #[derive(Default)]
 struct State {
     view: Mutex<(u64, Option<View>)>,
+    navigation: Mutex<Navigation>,
     active: Mutex<Option<(String, Arc<AtomicBool>)>>,
 }
 impl State {
@@ -70,18 +73,21 @@ fn read_volume_stats(root: &Path) -> Result<(u64, u64, u64), String> {
     )
 }
 
-fn output_with_volume(view: &View, session: u64) -> Value {
+fn output_with_volume(view: &mut View, session: u64) -> Value {
     let mut output = view.output(session);
     if view.app_id.is_none() {
-        let data = Path::new("/System/Volumes/Data");
-        let volume = if view.folder == Path::new("/") && data.is_dir() {
-            data
-        } else {
-            &view.folder
-        };
-        output["volume"] = read_volume_stats(volume).ok().map_or(Value::Null, |(total, used, available)| {
-            json!({"total": total, "used": used, "available": available})
+        let volume = view.volume_snapshot.get_or_insert_with(|| {
+            let data = Path::new("/System/Volumes/Data");
+            let path = if view.folder == Path::new("/") && data.is_dir() {
+                data
+            } else {
+                &view.folder
+            };
+            read_volume_stats(path).ok().map_or(Value::Null, |(total, used, available)| {
+                json!({"total": total, "used": used, "available": available})
+            })
         });
+        output["volume"] = volume.clone();
     }
     output
 }
@@ -97,10 +103,18 @@ async fn run_scan(
 ) -> Result<Option<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
-        let mut slot = state.lock()?;
         let cancel = Arc::new(AtomicBool::new(false));
-        *state.active.lock().unwrap() = Some((request.clone(), cancel.clone()));
+        {
+            let mut active = state.active.lock().unwrap();
+            if active.is_some() {
+                return Err("Another scan is in progress.".into());
+            }
+            *active = Some((request.clone(), cancel.clone()));
+        }
         let result = (|| {
+            // Let an in-flight preparation release the view before replacing its scope.
+            let mut slot = state.view.lock().unwrap();
+            state.navigation.lock().unwrap().cancel();
             let selected = match mode.as_str() {
                 "folder" | "library" | "app" => {
                     let dialog = app.dialog().file();
@@ -148,7 +162,7 @@ async fn run_scan(
                     );
                 }
             };
-            let view = match (mode.as_str(), selected) {
+            let mut view = match (mode.as_str(), selected) {
                 ("mac", None) => {
                     let root = Path::new("/");
                     View::browse_with_progress(root, root, &cancel, &mut report_folder)?
@@ -163,16 +177,6 @@ async fn run_scan(
                         return Err("Application identity changed. Choose it again.".into());
                     }
                     View::application(&old.root, Some(&p), &cancel)?
-                }
-                ("browse", None) => {
-                    let old = checked(&mut slot, session)?;
-                    let mut next = old.navigate_with_progress(
-                        &path.ok_or("Missing folder.")?,
-                        &cancel,
-                        &mut report_folder,
-                    )?;
-                    next.keep_picks(old, preserve.as_deref().unwrap_or_default())?;
-                    next
                 }
                 ("refresh", None) => {
                     let old = checked(&mut slot, session)?;
@@ -196,10 +200,16 @@ async fn run_scan(
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
             }
-            let mut output = output_with_volume(&view, slot.0 + 1);
+            let mut output = output_with_volume(&mut view, slot.0 + 1);
             if mode == "retry" {
                 output["selectedBytes"] =
                     json!(view.selection(preserve.as_deref().unwrap_or_default())?);
+            }
+            let mut navigation = state.navigation.lock().unwrap();
+            if mode == "refresh" {
+                navigation.refresh(checked(&mut slot, session)?, &view);
+            } else {
+                navigation.invalidate();
             }
             slot.0 += 1;
             slot.1 = Some(view);
@@ -212,7 +222,67 @@ async fn run_scan(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn prepare_folder(
+    app: AppHandle,
+    session: u64,
+    path: PathBuf,
+    request: u64,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<State>();
+        let (root, cancel) = {
+            let mut slot = state.view.lock().unwrap();
+            let current = checked(&mut slot, session)?;
+            let Some(cancel) = state
+                .navigation
+                .lock()
+                .unwrap()
+                .begin(current, &path, request)?
+            else {
+                return Ok(());
+            };
+            (current.root.clone(), cancel)
+        };
+        let next = View::browse_with_progress(&root, &path, &cancel, &mut |_| {})?;
+        let mut slot = state.view.lock().unwrap();
+        checked(&mut slot, session)?;
+        let result = state.navigation.lock().unwrap().finish_load(request, next);
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn activate_folder(
+    app: AppHandle,
+    session: u64,
+    path: PathBuf,
+    request: u64,
+    preserve: Vec<PathBuf>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<State>();
+        let mut slot = state.view.lock().unwrap();
+        state.navigation.lock().unwrap().activate(
+            checked(&mut slot, session)?,
+            &path,
+            request,
+            &preserve,
+        )?;
+        slot.0 += 1;
+        let session = slot.0;
+        Ok(output_with_volume(slot.1.as_mut().unwrap(), session))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn stop_scan(state: tauri::State<'_, State>, request: String) {
+    if let Ok(id) = request.parse() {
+        state.navigation.lock().unwrap().cancel_request(id);
+    }
     if let Some((id, cancel)) = state.active.lock().unwrap().as_ref() {
         if *id == request {
             cancel.store(true, Ordering::Relaxed)
@@ -254,11 +324,14 @@ async fn trash_paths(app: AppHandle, session: u64, paths: Vec<PathBuf>) -> Resul
         let state = app.state::<State>();
         let mut slot = state.lock()?;
         let view = checked(&mut slot, session)?;
+        state.navigation.lock().unwrap().invalidate();
         let mut context = trash::TrashContext::new();
         context.set_delete_method(DeleteMethod::NsFileManager);
         let receipt = view.transfer(paths, |p| context.delete(p).map_err(|e| e.to_string()))?;
+        view.volume_snapshot = None;
         slot.0 += 1;
-        Ok(json!({"receipt":receipt,"view":output_with_volume(slot.1.as_ref().unwrap(), slot.0)}))
+        let session = slot.0;
+        Ok(json!({"receipt":receipt,"view":output_with_volume(slot.1.as_mut().unwrap(), session)}))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -269,6 +342,8 @@ fn main() {
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![
             run_scan,
+            prepare_folder,
+            activate_folder,
             stop_scan,
             reveal_in_finder,
             selection_bytes,

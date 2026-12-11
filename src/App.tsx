@@ -10,18 +10,12 @@ import ReviewDialog from "./ReviewDialog";
 import { ROWS_PER_PAGE, size } from "./model";
 import type { Receipt, Row, View } from "./model";
 
-type Mode =
-  | "app"
-  | "mac"
-  | "folder"
-  | "library"
-  | "browse"
-  | "refresh"
-  | "retry";
+type Mode = "app" | "mac" | "folder" | "library" | "refresh" | "retry";
 interface Position {
   page: number;
   inspected: string | null;
   scrollTop: number;
+  tableScrollTop?: number;
   focusPath: string | null;
   reveal?: boolean;
   ascending?: boolean;
@@ -135,6 +129,17 @@ export default function App() {
   const request = useRef("");
   const serial = useRef(0);
   const inFlight = useRef(false);
+  const folderRequest = useRef<number | null>(null);
+  const [loadingFolder, setLoadingFolder] = useState(false);
+  const [showFolderStatus, setShowFolderStatus] = useState(false);
+  useEffect(() => {
+    if (!loadingFolder) {
+      setShowFolderStatus(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowFolderStatus(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [loadingFolder]);
   const history = useRef(new Map<string, Position>());
   const restore = useRef<Position | "receipt" | null>(null);
   const picked = useMemo(
@@ -201,6 +206,10 @@ export default function App() {
     focus?.focus({ preventScroll: true });
     main.current.scrollTop =
       position && position !== "receipt" ? position.scrollTop : 0;
+    const table = main.current.querySelector(".table-scroll");
+    if (table)
+      table.scrollTop =
+        position && position !== "receipt" ? (position.tableScrollTop ?? 0) : 0;
     if (position && position !== "receipt" && position.reveal) {
       focus?.scrollIntoView({ block: "nearest" });
     }
@@ -208,6 +217,7 @@ export default function App() {
 
   async function act(label: string, operation: () => Promise<void>) {
     if (inFlight.current) return;
+    cancelFolder();
     inFlight.current = true;
     setPhase(label);
     setMessage("");
@@ -224,8 +234,66 @@ export default function App() {
     }
   }
 
+  function cancelFolder() {
+    const id = folderRequest.current;
+    if (id === null || inFlight.current) return;
+    folderRequest.current = null;
+    setLoadingFolder(false);
+    // The generation check below also discards a completion already in transit.
+    void invoke("stop_scan", { request: String(id) }).catch(() => {});
+  }
+
+  async function browse(path: string) {
+    if (!view || inFlight.current) return;
+    cancelFolder();
+    const id = ++serial.current;
+    folderRequest.current = id;
+    setLoadingFolder(true);
+    setMessage("");
+    const current: Position = {
+      page,
+      inspected: inspected ?? view?.rows[0]?.path ?? null,
+      ascending,
+      scrollTop: main.current?.scrollTop ?? 0,
+      tableScrollTop:
+        main.current?.querySelector(".table-scroll")?.scrollTop ?? 0,
+      focusPath: view?.rows.some((row) => row.path === path)
+        ? path!
+        : inspected,
+    };
+    const args = { path, session: view.session, request: id };
+    try {
+      await invoke("prepare_folder", args);
+      if (folderRequest.current !== id) return;
+      // Activation switches the native session. Serialize this short commit with file actions.
+      inFlight.current = true;
+      setPhase("Opening folder");
+      const next = await invoke<View>("activate_folder", {
+        ...args,
+        preserve: [...picked],
+      });
+      history.current.set(view.folder, current);
+      const saved = history.current.get(next.folder);
+      restore.current = saved ?? null;
+      setAscending(saved?.ascending ?? false);
+      setPage(saved?.page ?? 0);
+      setInspected(saved?.inspected ?? null);
+      setView(next);
+    } catch (error) {
+      if (folderRequest.current === id) setMessage(String(error));
+    } finally {
+      if (folderRequest.current === id) {
+        folderRequest.current = null;
+        setLoadingFolder(false);
+        inFlight.current = false;
+        setPhase("");
+      }
+    }
+  }
+
   function scan(mode: Mode, path?: string) {
     if (inFlight.current) return;
+    cancelFolder();
     setScanSource(
       mode === "app" || mode === "library"
         ? "app"
@@ -239,18 +307,8 @@ export default function App() {
                 ? "mac"
                 : "folder",
     );
-    const browsing = mode === "browse";
-    const current: Position = {
-      page,
-      inspected: inspected ?? view?.rows[0]?.path ?? null,
-      ascending,
-      scrollTop: main.current?.scrollTop ?? 0,
-      focusPath: view?.rows.some((row) => row.path === path)
-        ? path!
-        : inspected,
-    };
     void act(
-      browsing || mode === "mac" || mode === "refresh" || mode === "retry"
+      mode === "mac" || mode === "refresh" || mode === "retry"
         ? "Preparing scan"
         : "Choosing",
       async () => {
@@ -260,27 +318,24 @@ export default function App() {
           path: path ?? null,
           request: request.current,
           session: view?.session ?? 0,
-          preserve: browsing
-            ? [...picked]
-            : mode === "retry"
-              ? [...picked].filter((p) => p !== path)
-              : null,
+          preserve:
+            mode === "retry" ? [...picked].filter((p) => p !== path) : null,
         });
         if (!next) return;
         setHome(false);
         setShowReceipt(false);
-        if (browsing && view) history.current.set(view.folder, current);
-        else {
-          history.current.clear();
-          setPickedRows(
-            mode === "retry"
-              ? pickedRows.filter((row) => row.path !== path)
-              : [],
-          );
-          setBytes(next.selectedBytes ?? 0);
-          if (mode !== "retry") setReceipt(null);
-        }
-        let saved = history.current.get(next.folder);
+        if (mode === "refresh" && view && view.folder !== view.root) {
+          for (const folder of history.current.keys()) {
+            if (folder === view.folder || folder.startsWith(view.folder + "/"))
+              history.current.delete(folder);
+          }
+        } else history.current.clear();
+        setPickedRows(
+          mode === "retry" ? pickedRows.filter((row) => row.path !== path) : [],
+        );
+        setBytes(next.selectedBytes ?? 0);
+        if (mode !== "retry") setReceipt(null);
+        let saved: Position | undefined;
         if (mode === "retry" && path) {
           const index = next.rows.findIndex((row) => row.path === path);
           if (index >= 0) {
@@ -328,6 +383,7 @@ export default function App() {
     setConfirm(false);
   }
   function move() {
+    cancelFolder();
     setConfirm(false);
     void act("Moving to Trash", async () => {
       const result = await invoke<{ receipt: Receipt; view: View }>(
@@ -356,6 +412,8 @@ export default function App() {
     }
   }
   function choose(id: Source) {
+    if (inFlight.current) return;
+    cancelFolder();
     setSidebar(false);
     if (id === "start") {
       setHome(true);
@@ -487,6 +545,8 @@ export default function App() {
                 {receipt && (
                   <button
                     onClick={() => {
+                      if (inFlight.current) return;
+                      cancelFolder();
                       setShowReceipt(true);
                       requestAnimationFrame(() =>
                         document.getElementById("receipt-heading")?.focus(),
@@ -516,10 +576,10 @@ export default function App() {
                     );
                     setAscending(!ascending);
                   }}
-                  busy={busy}
+                  busy={busy || loadingFolder}
                   picked={picked}
                   onToggle={toggle}
-                  onBrowse={(path) => scan("browse", path)}
+                  onBrowse={(path) => void browse(path)}
                   onRefresh={() => scan("refresh")}
                   onLibrary={() => scan("library")}
                   onReveal={(row) =>
@@ -546,7 +606,15 @@ export default function App() {
                 : message}
             </div>
           )}
-          {busy && !scanning && (
+          {loadingFolder && showFolderStatus && (
+            <div className="notice" role="status">
+              Loading folder…{" "}
+              <button disabled={busy} onClick={cancelFolder}>
+                Cancel
+              </button>
+            </div>
+          )}
+          {busy && !scanning && !loadingFolder && (
             <div className="notice" role="status">
               {phase}…
             </div>
@@ -577,7 +645,7 @@ export default function App() {
                 {picked.size > 0 && (
                   <button
                     className="quiet"
-                    disabled={busy || !picked.size}
+                    disabled={busy || loadingFolder || !picked.size}
                     onClick={() => select([])}
                   >
                     Clear
@@ -586,7 +654,7 @@ export default function App() {
                 <button
                   ref={review}
                   className="primary"
-                  disabled={busy || !picked.size}
+                  disabled={busy || loadingFolder || !picked.size}
                   onClick={() => {
                     if (!inFlight.current) setConfirm(true);
                   }}
