@@ -353,3 +353,145 @@ fn moving_a_selected_folder_while_inside_it_returns_to_the_root() {
         .join("ورودی build/Personal/Original film.mov")
         .is_file());
 }
+
+/// Returns true only when the transition actually had to walk the target folder.
+fn visit(
+    navigation: &mut crate::navigation::Navigation,
+    current: &mut View,
+    target: &Path,
+    id: u64,
+    picks: &[PathBuf],
+) -> bool {
+    let load = navigation.begin(current, target, id).unwrap();
+    let walked = load.is_some();
+    if let Some(cancel) = load {
+        let next = View::browse(&current.root, target, &cancel).unwrap();
+        navigation.finish_load(id, next).unwrap();
+    }
+    navigation.activate(current, target, id, picks).unwrap();
+    walked
+}
+
+#[test]
+fn revisits_restore_snapshots_and_preserve_only_current_picks() {
+    let f = Fixture::new();
+    let root = f.0.join("Batch");
+    let a = root.join("Albums");
+    let b = root.join("Exports");
+    let deep = a.join("Deep");
+    fs::create_dir_all(&deep).unwrap();
+    fs::create_dir(&b).unwrap();
+    let picked = root.join("Checked file");
+    let picks = std::slice::from_ref(&picked);
+    let mut current = View::browse(&root, &root, &ACTIVE).unwrap();
+    let bytes = current.update_selection(picks).unwrap();
+    let mut nav = crate::navigation::Navigation::default();
+    let route = [&a, &deep, &a, &root, &b, &root, &a, &deep];
+    let mut walks = Vec::new();
+    for (i, path) in route.into_iter().enumerate() {
+        if visit(&mut nav, &mut current, path, i as u64 + 1, picks) {
+            walks.push(path.clone());
+        }
+        assert_eq!(current.selection(picks).unwrap(), bytes);
+    }
+    assert_eq!(walks, vec![a.clone(), deep.clone(), b.clone()]);
+    let refreshed = View::browse(&root, &deep, &ACTIVE).unwrap();
+    nav.refresh(&current, &refreshed);
+    current = refreshed;
+    assert!(!visit(&mut nav, &mut current, &a, 9, &[]));
+    assert!(
+        current.selection(picks).is_err(),
+        "cached parent retained an old pick"
+    );
+    assert!(!visit(&mut nav, &mut current, &root, 10, &[]));
+    assert!(!visit(&mut nav, &mut current, &b, 11, &[]));
+}
+
+#[test]
+fn superseded_or_invalidated_preparations_cannot_switch_the_active_view() {
+    let f = Fixture::new();
+    let root = f.0.join("Batch");
+    let a = root.join("Albums");
+    let b = root.join("Exports");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let mut current = View::browse(&root, &root, &ACTIVE).unwrap();
+    let mut nav = crate::navigation::Navigation::default();
+    let first = nav.begin(&current, &a, 1).unwrap().unwrap();
+    let late = View::browse(&root, &a, &first).unwrap();
+    assert!(visit(&mut nav, &mut current, &b, 2, &[]));
+    assert!(first.load(Ordering::Relaxed));
+    assert!(nav.finish_load(1, late).is_err());
+    assert!(nav.activate(&mut current, &a, 1, &[]).is_err());
+    assert_eq!(current.folder, b);
+    assert!(!visit(&mut nav, &mut current, &root, 3, &[]));
+    assert!(nav.begin(&current, &a, 2).is_err());
+    assert!(nav.begin(&current, &a, 4).unwrap().is_some());
+    let late = View::browse(&root, &a, &ACTIVE).unwrap();
+    nav.invalidate();
+    assert!(nav.finish_load(4, late).is_err());
+    assert!(visit(&mut nav, &mut current, &b, 5, &[]));
+}
+
+#[test]
+fn oversized_parent_is_available_for_immediate_back_and_root_stays_pinned() {
+    let f = Fixture::new();
+    let root = f.0.join("Batch");
+    let a = root.join("Albums");
+    let deep = a.join("Deep");
+    fs::create_dir_all(&deep).unwrap();
+    let mut current = View::browse(&root, &root, &ACTIVE).unwrap();
+    let mut nav = crate::navigation::Navigation::default();
+    assert!(visit(&mut nav, &mut current, &a, 1, &[]));
+    // Exercise the real weight policy without creating thousands of disk files.
+    current.entries.get_mut(&deep).unwrap().size.shared =
+        (0..50_000).map(|ino| ((1, ino), 0)).collect();
+    assert!(visit(&mut nav, &mut current, &deep, 2, &[]));
+    assert!(!visit(&mut nav, &mut current, &a, 3, &[]));
+    assert!(!visit(&mut nav, &mut current, &root, 4, &[]));
+}
+
+#[test]
+fn refreshing_a_changed_child_invalidates_its_editable_ancestors() {
+    let f = Fixture::new();
+    let root = f.0.join("Batch");
+    let a = root.join("Albums");
+    let b = root.join("Exports");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let mut current = View::browse(&root, &root, &ACTIVE).unwrap();
+    let mut nav = crate::navigation::Navigation::default();
+    assert!(visit(&mut nav, &mut current, &b, 1, &[]));
+    assert!(!visit(&mut nav, &mut current, &root, 2, &[]));
+    assert!(visit(&mut nav, &mut current, &a, 3, &[]));
+    fs::write(a.join("new"), b"new fixture").unwrap();
+    let refreshed = View::browse(&root, &a, &ACTIVE).unwrap();
+    nav.refresh(&current, &refreshed);
+    current = refreshed;
+    assert!(visit(&mut nav, &mut current, &root, 4, &[]));
+    assert!(current.entries[&a].size.bytes > 0);
+    assert!(!visit(&mut nav, &mut current, &b, 5, &[]));
+}
+
+#[test]
+fn cache_invalidation_after_a_transfer_does_not_restore_the_removed_item() {
+    let f = Fixture::new();
+    let root = f.0.join("Batch");
+    let child = root.join("Child");
+    let moved = child.join("Notes");
+    fs::create_dir(&child).unwrap();
+    fs::write(&moved, b"fixture").unwrap();
+    let mut current = View::browse(&root, &root, &ACTIVE).unwrap();
+    let mut nav = crate::navigation::Navigation::default();
+    let picks = std::slice::from_ref(&moved);
+    assert!(visit(&mut nav, &mut current, &child, 1, &[]));
+    assert!(!visit(&mut nav, &mut current, &root, 2, picks));
+    nav.invalidate();
+    current
+        .transfer(vec![moved.clone()], |p| {
+            fs::rename(p, f.0.join("Moved fixture")).map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert!(visit(&mut nav, &mut current, &child, 3, &[]));
+    assert!(!current.known(&moved));
+}
