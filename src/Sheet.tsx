@@ -1,0 +1,93 @@
+import { useLayoutEffect, useRef } from "react";
+import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
+
+export default function Sheet({
+  title,
+  children,
+  onClose,
+  closeLabel = "Back",
+  action,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+  closeLabel?: string;
+  action?: ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const nativeModal =
+    typeof HTMLDialogElement !== "undefined" &&
+    "showModal" in HTMLDialogElement.prototype;
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    const previous = document.activeElement;
+    const background = document.getElementById("root");
+    if (nativeModal) node.showModal();
+    else background?.setAttribute("aria-hidden", "true");
+    close.current?.focus();
+    const containFocus = (event: FocusEvent) => {
+      if (!node.contains(event.target as Node)) close.current?.focus();
+    };
+    if (!nativeModal) document.addEventListener("focusin", containFocus);
+    return () => {
+      if (nativeModal) node.close();
+      else {
+        document.removeEventListener("focusin", containFocus);
+        background?.removeAttribute("aria-hidden");
+      }
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus();
+    };
+  }, [nativeModal]);
+  return createPortal(
+    <div className={nativeModal ? undefined : "sheet-backdrop"}>
+      <dialog
+        ref={dialog}
+        open={nativeModal ? undefined : true}
+        className="sheet"
+        aria-label={title}
+        aria-modal="true"
+        role="dialog"
+        onCancel={(event) => {
+          event.preventDefault();
+          onClose();
+        }}
+        onKeyDown={(event) => {
+          if (nativeModal) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onClose();
+          }
+          if (event.key !== "Tab") return;
+          const controls = dialog.current?.querySelectorAll<HTMLElement>(
+            "button:enabled,summary,[tabindex='0']",
+          );
+          if (!controls?.length) return;
+          const first = controls[0],
+            last = controls[controls.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }}
+      >
+        <div className="sheet-content">
+          <h2>{title}</h2>
+          {children}
+        </div>
+        <div className="actions">
+          <button ref={close} onClick={onClose}>
+            {closeLabel}
+          </button>
+          {action}
+        </div>
+      </dialog>
+    </div>,
+    document.body,
+  );
+}
