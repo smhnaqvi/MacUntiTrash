@@ -21,12 +21,13 @@ function snapshot(): View {
   const rows: Row[] = names.map((name, i) => ({
     path: (current === "/" ? "" : current) + "/" + name,
     name,
-    bytes: 8192 >> i,
+    bytes: current === root && i === 1 ? 0 : 8192 >> i,
     category: current === root ? "Folder" : "File",
     reason: "Synthetic navigation fixture",
     browse: current === root,
     selectable: root !== "/" && current !== root,
-    partial: 0,
+    partial: current === root && i === 0 ? 1 : 0,
+    skippedLinks: current === root && i === 0 ? 1 : 0,
     sensitive: false,
   }));
   return {
@@ -37,8 +38,8 @@ function snapshot(): View {
     bundlePresent: false,
     library: null,
     rows,
-    skipped: 0,
-    links: 0,
+    skipped: current === root ? 1 : 0,
+    links: current === root ? 1 : 0,
     omitted: [],
     note: "",
   };
@@ -144,8 +145,52 @@ async function hold(path: string) {
 }
 async function run() {
   await import("../src/main");
-  await click("Scan Mac");
+  const mac = await until(
+    () =>
+      [...document.querySelectorAll<HTMLButtonElement>(".choice")].find(
+        (b) => b.querySelector("strong")?.textContent === "Scan Mac",
+      ),
+    "Missing Scan Mac",
+  );
+  mac.click();
   await at("Storage overview");
+  for (const [name, storage, coverage] of [
+    ["Albums", "8 KiB allocated", "2 entries skipped"],
+    ["Exports", "0 B allocated", "No entries skipped"],
+  ]) {
+    const opener = document.querySelector<HTMLButtonElement>(
+      '[data-inspect-path="/' + name + '"]',
+    )!;
+    opener.click();
+    const sheet = await until(
+      () => document.querySelector("dialog[open]"),
+      "Folder details missing",
+    );
+    assert(
+      document.activeElement?.textContent === "Close",
+      "Unsafe initial focus",
+    );
+    assert(
+      sheet.querySelector(".folder-size")?.textContent === storage &&
+        sheet.textContent?.includes(coverage),
+      "Wrong folder measurement or coverage",
+    );
+    assert(
+      [...sheet.querySelectorAll(".actions button")]
+        .map((b) => b.textContent)
+        .join() === "Close,Show in Finder,Open Folder",
+      "Folder actions missing or duplicated",
+    );
+    await click("Close");
+    await until(
+      () => document.activeElement === opener,
+      "Focus did not return to inspected row",
+    );
+  }
+  assert(
+    !activations().length && !calls.some((c) => c.cmd === "selection_bytes"),
+    "Inspection navigated or selected",
+  );
   for (const name of ["Albums", "Exports", "Albums"]) {
     await open("/" + name);
     await at(name);
@@ -178,6 +223,7 @@ async function run() {
   await back("/");
   await at("Storage overview");
   const second = await hold("/Albums");
+  if (!button("Scan a Folder")) await click("Sidebar");
   await click("Scan a Folder");
   await at("Fixture");
   second();

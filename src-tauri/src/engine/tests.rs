@@ -87,6 +87,15 @@ fn scan_counts_entries_including_hard_links_and_skipped_locations() {
     .unwrap();
     assert_eq!((examined, skipped), (5, 2));
     assert_eq!(view.skipped + view.links, skipped);
+    let output = view.output(1);
+    let nested = output["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "nested")
+        .unwrap();
+    assert_eq!(nested["partial"], 0);
+    assert_eq!(nested["skippedLinks"], 1);
 }
 
 #[test]
