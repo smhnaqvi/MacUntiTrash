@@ -106,6 +106,13 @@ impl StartupDisk {
     }
 }
 
+// Paths are borrowed only for this visit. Hard links count as separate directory entries.
+pub enum Visit<'a> {
+    Folder(&'a Path),
+    Entry(&'a Path), // containing directory, including entries we cannot read
+    Skipped,
+}
+
 fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
     measure_in_scope(path, cancel, None, &mut |_| {})
 }
@@ -114,7 +121,7 @@ fn measure_in_scope(
     path: &Path,
     cancel: &AtomicBool,
     startup: Option<&StartupDisk>,
-    report_folder: &mut dyn FnMut(&Path),
+    report: &mut dyn FnMut(Visit<'_>),
 ) -> Result<Measure, String> {
     let mut result = Measure::default();
     let mut digest = DefaultHasher::new();
@@ -124,7 +131,12 @@ fn measure_in_scope(
         if cancel.load(Ordering::Relaxed) {
             return Err("Scan stopped.".into());
         }
+        // The outer listing already counted the top-level entry.
+        if entry != path {
+            report(Visit::Entry(entry.parent().unwrap_or(path)));
+        }
         let Ok(m) = fs::symlink_metadata(&entry) else {
+            report(Visit::Skipped);
             record_skip(&mut result.skipped, &mut result.omitted, &entry);
             continue;
         };
@@ -145,10 +157,12 @@ fn measure_in_scope(
         if !startup.map_or(m.dev() == dev, |disk| disk.allows(&entry, m.dev()))
             || unavailable(&entry, &m)
         {
+            report(Visit::Skipped);
             record_skip(&mut result.skipped, &mut result.omitted, &entry);
             continue;
         }
         if m.file_type().is_symlink() {
+            report(Visit::Skipped);
             result.links += 1;
             continue;
         }
@@ -166,10 +180,11 @@ fn measure_in_scope(
         }
         if m.is_dir() {
             let Ok(entries) = fs::read_dir(&entry) else {
+                report(Visit::Skipped);
                 record_skip(&mut result.skipped, &mut result.omitted, &entry);
                 continue;
             };
-            report_folder(&entry);
+            report(Visit::Folder(&entry));
             let start = pending.len();
             for child in entries {
                 if cancel.load(Ordering::Relaxed) {
@@ -177,7 +192,11 @@ fn measure_in_scope(
                 }
                 match child {
                     Ok(child) => pending.push(child.path()),
-                    Err(_) => record_skip(&mut result.skipped, &mut result.omitted, &entry),
+                    Err(_) => {
+                        report(Visit::Entry(&entry));
+                        report(Visit::Skipped);
+                        record_skip(&mut result.skipped, &mut result.omitted, &entry);
+                    }
                 }
             }
             // Stable traversal makes the metadata digest reproducible.
@@ -248,6 +267,7 @@ pub struct View {
     pub links: usize,
     pub note: String,
     pub volume_snapshot: Option<Value>,
+    pub startup_scan: Option<(u64, u64)>, // examined entries and elapsed seconds
 }
 fn protected(path: &Path) -> bool {
     [
@@ -351,6 +371,7 @@ impl View {
             links: 0,
             note: String::new(),
             volume_snapshot: None,
+            startup_scan: None,
         })
     }
     fn add(
@@ -370,10 +391,10 @@ impl View {
         cancel: &AtomicBool,
         allowed: bool,
         startup: Option<&StartupDisk>,
-        report_folder: &mut dyn FnMut(&Path),
+        report: &mut dyn FnMut(Visit<'_>),
     ) -> Result<(), String> {
         let m = local(&path)?;
-        let size = measure_in_scope(&path, cancel, startup, report_folder)?;
+        let size = measure_in_scope(&path, cancel, startup, report)?;
         self.skipped += size.skipped;
         self.omitted
             .extend(size.omitted.iter().take(24 - self.omitted.len()).cloned());
@@ -405,7 +426,7 @@ impl View {
         root: &Path,
         folder: &Path,
         cancel: &AtomicBool,
-        report_folder: &mut dyn FnMut(&Path),
+        report: &mut dyn FnMut(Visit<'_>),
     ) -> Result<Self, String> {
         if !folder.starts_with(root) || within_package(folder) {
             return Err("Choose a folder outside a package.".into());
@@ -424,25 +445,30 @@ impl View {
         let protected =
             protected(folder) || folder.components().any(|c| c.as_os_str() == "Library");
         let items = fs::read_dir(folder).map_err(|e| e.to_string())?;
-        report_folder(folder);
+        report(Visit::Folder(folder));
         for item in items {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
             }
+            report(Visit::Entry(folder));
             let Ok(item) = item else {
+                report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, folder);
                 continue;
             };
             let path = item.path();
             if path.to_str().is_none() {
+                report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, folder);
                 continue;
             }
             if item.file_type().is_ok_and(|t| t.is_symlink()) {
+                report(Visit::Skipped);
                 view.links += 1;
                 continue;
             }
             let Ok(m) = local(&path) else {
+                report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
                 continue;
             };
@@ -452,6 +478,7 @@ impl View {
                     disk.allows(&path, m.dev())
                 })
             {
+                report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
                 continue;
             }
@@ -464,6 +491,7 @@ impl View {
             } else if m.is_file() {
                 Kind::File
             } else {
+                report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
                 continue;
             };
@@ -475,10 +503,11 @@ impl View {
                     cancel,
                     allowed,
                     startup.as_ref(),
-                    report_folder,
+                    report,
                 )
                 .is_err()
             {
+                report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
             }
         }
@@ -496,10 +525,10 @@ impl View {
         &self,
         path: &Path,
         cancel: &AtomicBool,
-        report_folder: &mut dyn FnMut(&Path),
+        report: &mut dyn FnMut(Visit<'_>),
     ) -> Result<Self, String> {
         self.check_destination(path)?;
-        Self::browse_with_progress(&self.root, path, cancel, report_folder)
+        Self::browse_with_progress(&self.root, path, cancel, report)
     }
     pub fn check_destination(&self, path: &Path) -> Result<(), String> {
         if self.app_id.is_some()

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { ROWS_PER_PAGE as PAGE, size } from "./model";
+import { ROWS_PER_PAGE as PAGE, elapsedTime, size } from "./model";
 import type { Row, View, VolumeStats } from "./model";
 import Icon from "./Icon";
 import Sheet from "./Sheet";
@@ -439,9 +439,17 @@ export default function Results({
         </>
       ) : overview ? (
         <>
-          <p>Startup disk · Read-only</p>
+          <p className="scan-summary">
+            Scan complete · Startup disk · Read-only
+            {view.scanSummary &&
+              " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
+          </p>
           <div className="overview-total">
-            <h2>{size(total)} scanned</h2>
+            <h2>
+              {view.scanSummary
+                ? count(view.scanSummary.examined) + " entries examined"
+                : count(view.rows.length) + " locations listed"}
+            </h2>
             {coverage}
           </div>
           {rows.map((row) => (
@@ -637,7 +645,8 @@ export default function Results({
         >
           <p className="path">{view.folder}</p>
           <strong>
-            {size(total)} across {count(view.rows.length)} readable items
+            {size(total)} allocated across {count(view.rows.length)} listed
+            items
           </strong>
           <p>
             Separate items may share blocks. {count(view.skipped)} inaccessible,

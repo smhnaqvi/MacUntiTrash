@@ -55,8 +55,10 @@ fn scan_progress_reports_the_folders_that_were_opened() {
     let fixture = Fixture::new();
     let workspace = fixture.0.join("Workspace");
     let mut folders = Vec::new();
-    View::browse_with_progress(&workspace, &workspace, &ACTIVE, &mut |folder| {
-        folders.push(folder.to_path_buf());
+    View::browse_with_progress(&workspace, &workspace, &ACTIVE, &mut |visit| {
+        if let Visit::Folder(folder) = visit {
+            folders.push(folder.to_path_buf());
+        }
     })
     .unwrap();
     assert_eq!(folders.first(), Some(&workspace));
@@ -64,6 +66,27 @@ fn scan_progress_reports_the_folders_that_were_opened() {
     assert!(folders
         .iter()
         .all(|folder| folder.starts_with(&workspace) && folder.is_dir()));
+}
+
+#[test]
+fn scan_counts_entries_including_hard_links_and_skipped_locations() {
+    let f = Fixture::new();
+    let dir = f.0.join("progress");
+    fs::create_dir_all(dir.join("nested")).unwrap();
+    let file = dir.join("nested/local");
+    fs::write(&file, b"fixture").unwrap();
+    fs::hard_link(&file, dir.join("alias")).unwrap();
+    symlink(&file, dir.join("nested/link")).unwrap();
+    fs::write(dir.join("cloud.icloud"), b"").unwrap();
+    let (mut examined, mut skipped) = (0, 0);
+    let view = View::browse_with_progress(&dir, &dir, &ACTIVE, &mut |visit| match visit {
+        Visit::Entry(_) => examined += 1,
+        Visit::Skipped => skipped += 1,
+        Visit::Folder(_) => (),
+    })
+    .unwrap();
+    assert_eq!((examined, skipped), (5, 2));
+    assert_eq!(view.skipped + view.links, skipped);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 mod engine;
 mod navigation;
-use engine::View;
+use engine::{View, Visit};
 use navigation::Navigation;
 use serde_json::{json, Value};
 use std::ffi::CString;
@@ -73,20 +73,28 @@ fn read_volume_stats(root: &Path) -> Result<(u64, u64, u64), String> {
     )
 }
 
+fn volume_snapshot(folder: &Path) -> Value {
+    let data = Path::new("/System/Volumes/Data");
+    let path = if folder == Path::new("/") && data.is_dir() {
+        data
+    } else {
+        folder
+    };
+    read_volume_stats(path).ok().map_or(
+        Value::Null,
+        |(total, used, available)| json!({"total": total, "used": used, "available": available}),
+    )
+}
+
 fn output_with_volume(view: &mut View, session: u64) -> Value {
     let mut output = view.output(session);
+    if let Some((examined, seconds)) = view.startup_scan {
+        output["scanSummary"] = json!({"examined": examined, "seconds": seconds});
+    }
     if view.app_id.is_none() {
-        let volume = view.volume_snapshot.get_or_insert_with(|| {
-            let data = Path::new("/System/Volumes/Data");
-            let path = if view.folder == Path::new("/") && data.is_dir() {
-                data
-            } else {
-                &view.folder
-            };
-            read_volume_stats(path).ok().map_or(Value::Null, |(total, used, available)| {
-                json!({"total": total, "used": used, "available": available})
-            })
-        });
+        let volume = view
+            .volume_snapshot
+            .get_or_insert_with(|| volume_snapshot(&view.folder));
         output["volume"] = volume.clone();
     }
     output
@@ -145,19 +153,39 @@ async fn run_scan(
                 }
                 _ => None,
             };
-            let _ = app.emit("scan-started", &request);
+            let startup_scan = mode == "mac"
+                || (mode == "refresh" && checked(&mut slot, session)?.folder == Path::new("/"));
+            let started = Instant::now();
+            let volume = startup_scan.then(|| volume_snapshot(Path::new("/")));
+            let _ = app.emit(
+                "scan-started",
+                json!({"request": request, "volume": volume}),
+            );
+            let mut examined = 0u64;
+            let mut skipped = 0u64;
             let mut last_update: Option<Instant> = None;
-            let mut report_folder = |folder: &Path| {
+            let mut report = |visit: Visit<'_>| {
+                let folder = match visit {
+                    Visit::Folder(folder) => folder,
+                    Visit::Entry(folder) => {
+                        examined += 1;
+                        folder
+                    }
+                    Visit::Skipped => {
+                        skipped += 1;
+                        return;
+                    }
+                };
                 let now = Instant::now();
                 if last_update
-                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(150))
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(250))
                 {
                     last_update = Some(now);
                     let _ = app.emit(
-                        "scan-folder",
+                        "scan-progress",
                         json!({
-                            "request": request,
-                            "path": folder.to_string_lossy(),
+                            "request": request, "path": folder.to_string_lossy(),
+                            "examined": examined, "skipped": skipped,
                         }),
                     );
                 }
@@ -165,11 +193,9 @@ async fn run_scan(
             let mut view = match (mode.as_str(), selected) {
                 ("mac", None) => {
                     let root = Path::new("/");
-                    View::browse_with_progress(root, root, &cancel, &mut report_folder)?
+                    View::browse_with_progress(root, root, &cancel, &mut report)?
                 }
-                ("folder", Some(p)) => {
-                    View::browse_with_progress(&p, &p, &cancel, &mut report_folder)?
-                }
+                ("folder", Some(p)) => View::browse_with_progress(&p, &p, &cancel, &mut report)?,
                 ("app", Some(p)) => View::application(&p, None, &cancel)?,
                 ("library", Some(p)) => {
                     let old = checked(&mut slot, session)?;
@@ -183,7 +209,7 @@ async fn run_scan(
                     if old.app_id.is_some() {
                         View::application(&old.root, old.library.as_deref(), &cancel)?
                     } else {
-                        old.navigate_with_progress(&old.folder, &cancel, &mut report_folder)?
+                        old.navigate_with_progress(&old.folder, &cancel, &mut report)?
                     }
                 }
                 ("retry", None) => {
@@ -199,6 +225,9 @@ async fn run_scan(
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
+            }
+            if startup_scan {
+                view.startup_scan = Some((examined, started.elapsed().as_secs()));
             }
             let mut output = output_with_volume(&mut view, slot.0 + 1);
             if mode == "retry" {

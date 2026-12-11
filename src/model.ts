@@ -28,6 +28,7 @@ export interface View {
   omitted: string[];
   selectedBytes?: number;
   volume?: VolumeStats | null;
+  scanSummary?: { examined: number; seconds: number };
   note: string;
 }
 export interface Receipt {
@@ -53,4 +54,9 @@ export function size(bytes: number) {
     " " +
     units[unit]
   );
+}
+
+export function elapsedTime(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  return minutes + ":" + String(seconds % 60).padStart(2, "0");
 }
