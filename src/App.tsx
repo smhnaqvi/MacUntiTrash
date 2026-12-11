@@ -2,13 +2,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Results from "./Results";
+import ScanProgress from "./ScanProgress";
+import type { ProgressEvent } from "./ScanProgress";
 import Start, { sources } from "./Start";
 import type { Source } from "./Start";
 import Icon from "./Icon";
 import Sheet from "./Sheet";
 import ReviewDialog from "./ReviewDialog";
 import { ROWS_PER_PAGE, size } from "./model";
-import type { Receipt, Row, View } from "./model";
+import type { Receipt, Row, View, VolumeStats } from "./model";
 
 type Mode = "app" | "mac" | "folder" | "library" | "refresh" | "retry";
 interface Position {
@@ -111,7 +113,9 @@ export default function App() {
   const [pickedRows, setPickedRows] = useState<Row[]>([]);
   const [bytes, setBytes] = useState(0);
   const [phase, setPhase] = useState("");
-  const [scanFolder, setScanFolder] = useState("");
+  const [progress, setProgress] = useState<ProgressEvent | null>(null);
+  const [scanVolume, setScanVolume] = useState<VolumeStats | null>(null);
+  const [startupScan, setStartupScan] = useState(false);
   const [message, setMessage] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -168,18 +172,20 @@ export default function App() {
           : "folder";
 
   useEffect(() => {
-    const listener = listen<string>("scan-started", (event) => {
-      if (request.current === event.payload) setPhase("Scanning");
-    });
-    const folders = listen<{ request: string; path: string }>(
-      "scan-folder",
+    const listener = listen<{ request: string; volume: VolumeStats | null }>(
+      "scan-started",
       ({ payload }) => {
-        if (request.current === payload.request) setScanFolder(payload.path);
+        if (request.current !== payload.request) return;
+        setScanVolume(payload.volume);
+        setPhase("Scanning");
       },
     );
+    const updates = listen<ProgressEvent>("scan-progress", ({ payload }) => {
+      if (request.current === payload.request) setProgress(payload);
+    });
     return () => {
       void listener.then((dispose) => dispose());
-      void folders.then((dispose) => dispose());
+      void updates.then((dispose) => dispose());
     };
   }, []);
   useLayoutEffect(() => {
@@ -229,7 +235,8 @@ export default function App() {
       inFlight.current = false;
       request.current = "";
       setStopping(false);
-      setScanFolder("");
+      setProgress(null);
+      setScanVolume(null);
       setPhase("");
     }
   }
@@ -294,6 +301,9 @@ export default function App() {
   function scan(mode: Mode, path?: string) {
     if (inFlight.current) return;
     cancelFolder();
+    setStartupScan(
+      mode === "mac" || (mode === "refresh" && view?.folder === "/"),
+    );
     setScanSource(
       mode === "app" || mode === "library"
         ? "app"
@@ -462,43 +472,15 @@ export default function App() {
         >
           <main className="workspace" ref={main}>
             {scanning ? (
-              <section className="scan-screen">
-                <h1 role="status">
-                  {stopping
-                    ? "Canceling scan…"
-                    : scanFolder
-                      ? scanSource === "mac"
-                        ? "Scanning Mac…"
-                        : scanSource === "app"
-                          ? "Reviewing app…"
-                          : "Scanning folder…"
-                      : "Starting scan…"}
-                </h1>
-                <p>
-                  {scanSource === "mac"
-                    ? "Startup disk · Read-only"
-                    : "Checking accessible locations"}
-                </p>
-                <div className="path">
-                  {scanFolder
-                    ? "Currently reading " + scanFolder
-                    : "Reading storage…"}
-                </div>
-                <div
-                  className="scan-track"
-                  role="progressbar"
-                  aria-label="Scan in progress"
-                />
-                <div className="scan-actions">
-                  <small>No final totals yet.</small>
-                  <button
-                    onClick={stop}
-                    disabled={phase !== "Scanning" || stopping}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </section>
+              <ScanProgress
+                source={scanSource}
+                startup={startupScan}
+                active={phase === "Scanning"}
+                stopping={stopping}
+                volume={scanVolume}
+                progress={progress}
+                onStop={stop}
+              />
             ) : message === "Scan stopped." && (!view || home) ? (
               <section className="scan-screen">
                 <h1>Scan canceled</h1>
