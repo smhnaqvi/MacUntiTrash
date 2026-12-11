@@ -559,6 +559,7 @@ export default function App() {
                     setAscending(!ascending);
                   }}
                   busy={busy || loadingFolder}
+                  browseDisabled={busy}
                   picked={picked}
                   onToggle={toggle}
                   onBrowse={(path) => void browse(path)}

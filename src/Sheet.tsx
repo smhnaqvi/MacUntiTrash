@@ -8,12 +8,18 @@ export default function Sheet({
   onClose,
   closeLabel = "Back",
   action,
+  heading,
+  returnFocus,
+  className,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   closeLabel?: string;
   action?: ReactNode;
+  heading?: ReactNode;
+  returnFocus?: HTMLElement | null;
+  className?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -22,11 +28,16 @@ export default function Sheet({
     "showModal" in HTMLDialogElement.prototype;
   useLayoutEffect(() => {
     const node = dialog.current!;
-    const previous = document.activeElement;
+    const previous = returnFocus ?? document.activeElement;
     const background = document.getElementById("root");
+    const hidden = background?.getAttribute("aria-hidden");
+    const inert = background?.hasAttribute("inert");
     if (nativeModal) node.showModal();
-    else background?.setAttribute("aria-hidden", "true");
     close.current?.focus();
+    if (!nativeModal) {
+      background?.setAttribute("aria-hidden", "true");
+      background?.setAttribute("inert", "");
+    }
     const containFocus = (event: FocusEvent) => {
       if (!node.contains(event.target as Node)) close.current?.focus();
     };
@@ -35,18 +46,26 @@ export default function Sheet({
       if (nativeModal) node.close();
       else {
         document.removeEventListener("focusin", containFocus);
-        background?.removeAttribute("aria-hidden");
+        if (!inert) background?.removeAttribute("inert");
+        if (hidden == null) background?.removeAttribute("aria-hidden");
+        else background?.setAttribute("aria-hidden", hidden);
       }
       if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus();
+        previous.focus({ preventScroll: true });
     };
-  }, [nativeModal]);
+  }, [nativeModal, returnFocus]);
   return createPortal(
-    <div className={nativeModal ? undefined : "sheet-backdrop"}>
+    <div
+      className={nativeModal ? undefined : "sheet-backdrop"}
+      onMouseDown={(event) => {
+        if (!nativeModal && event.target === event.currentTarget)
+          event.preventDefault();
+      }}
+    >
       <dialog
         ref={dialog}
         open={nativeModal ? undefined : true}
-        className="sheet"
+        className={className ? "sheet " + className : "sheet"}
         aria-label={title}
         aria-modal="true"
         role="dialog"
@@ -55,14 +74,13 @@ export default function Sheet({
           onClose();
         }}
         onKeyDown={(event) => {
-          if (nativeModal) return;
-          if (event.key === "Escape") {
+          if (!nativeModal && event.key === "Escape") {
             event.preventDefault();
             onClose();
           }
           if (event.key !== "Tab") return;
           const controls = dialog.current?.querySelectorAll<HTMLElement>(
-            "button:enabled,summary,[tabindex='0']",
+            "button:enabled,input:enabled,summary,[tabindex='0']",
           );
           if (!controls?.length) return;
           const first = controls[0],
@@ -77,7 +95,7 @@ export default function Sheet({
         }}
       >
         <div className="sheet-content">
-          <h2>{title}</h2>
+          {heading ?? <h2>{title}</h2>}
           {children}
         </div>
         <div className="actions">

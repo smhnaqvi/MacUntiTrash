@@ -13,7 +13,11 @@ export interface Row {
   browse: boolean;
   selectable: boolean;
   partial: number;
+  skippedLinks?: number;
   sensitive: boolean;
+}
+export function skippedInRow(row: Row) {
+  return row.partial + (row.browse ? (row.skippedLinks ?? 0) : 0);
 }
 export interface View {
   session: number;

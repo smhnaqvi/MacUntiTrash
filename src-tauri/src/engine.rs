@@ -668,7 +668,7 @@ impl View {
         let rows:Vec<_>=items.into_iter().map(|(p,e)|{
             let (kind,reason)=e.kind.copy();
             json!({"path":p,"name":p.file_name().and_then(|s|s.to_str()),"bytes":e.size.bytes,"category":kind,"reason":reason,
-                "browse":matches!(e.kind,Kind::Folder|Kind::Build),"selectable":e.selectable,"partial":e.size.skipped,
+                "browse":matches!(e.kind,Kind::Folder|Kind::Build),"selectable":e.selectable,"partial":e.size.skipped,"skippedLinks":e.size.links,
                 "sensitive":matches!(e.kind,Kind::Data|Kind::Container|Kind::File|Kind::Preferences)})
         }).collect();
         json!({"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":rows,"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note})

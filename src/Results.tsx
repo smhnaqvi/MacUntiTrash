@@ -1,13 +1,20 @@
 import { useMemo, useRef, useState } from "react";
-import { ROWS_PER_PAGE as PAGE, elapsedTime, size } from "./model";
+import {
+  ROWS_PER_PAGE as PAGE,
+  elapsedTime,
+  size,
+  skippedInRow,
+} from "./model";
 import type { Row, View, VolumeStats } from "./model";
 import Icon from "./Icon";
 import Sheet from "./Sheet";
+import { FolderFacts, FolderHeading } from "./FolderDetails";
 import "./results.css";
 
 interface ResultsProps {
   view: View;
   busy: boolean;
+  browseDisabled: boolean;
   picked: ReadonlySet<string>;
   onToggle: (row: Row) => void;
   onBrowse: (path: string) => void;
@@ -181,6 +188,7 @@ function Pages({
 export default function Results({
   view,
   busy,
+  browseDisabled,
   picked,
   onToggle,
   onBrowse,
@@ -195,6 +203,7 @@ export default function Results({
   onSort,
   failures,
 }: ResultsProps) {
+  const inspectorOpener = useRef<HTMLElement | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const [sheet, setSheet] = useState<"coverage" | "inspector" | "map" | null>(
     null,
@@ -223,6 +232,10 @@ export default function Results({
     !view.app &&
     !overview &&
     (view.folder === view.root || view.rows.some((row) => row.browse));
+  function showInspector(opener: HTMLElement) {
+    inspectorOpener.current = opener;
+    setSheet("inspector");
+  }
   function inspectFromMap(row: Row) {
     setSheet(null);
     onPage(Math.floor(sorted.indexOf(row) / PAGE));
@@ -270,7 +283,7 @@ export default function Results({
     );
   }
   function measured(row: Row) {
-    return row.partial > 0 && !row.bytes
+    return skippedInRow(row) > 0 && !row.bytes
       ? "Allocation unavailable"
       : size(row.bytes) + " allocated";
   }
@@ -295,9 +308,9 @@ export default function Results({
         <button
           data-inspect-path={row.path}
           className="flat row-target"
-          onClick={() => {
+          onClick={(event) => {
             onInspect(row.path);
-            setSheet("inspector");
+            showInspector(event.currentTarget);
           }}
         >
           <Icon name={rowIcon(row)} size={19} />
@@ -335,12 +348,20 @@ export default function Results({
   const map = <AllocationMap rows={view.rows} onInspect={inspectFromMap} />;
   const detail = selected && (
     <>
-      <p className="path">{selected.path}</p>
-      <p>
-        {measured(selected)}
-        {selected.partial > 0 && " · Incomplete"}
-      </p>
-      <p>{selected.reason}</p>
+      {selected.browse ? (
+        <FolderFacts row={selected} />
+      ) : (
+        <>
+          <p className="path">{selected.path}</p>
+          <p>
+            {measured(selected)}
+            {selected.partial > 0 && " · Incomplete"}
+          </p>
+        </>
+      )}
+      {(!selected.browse || selected.category !== "Folder") && (
+        <p>{selected.reason}</p>
+      )}
       {overlap(selected.path) && <p>{overlap(selected.path)}</p>}
       {failures.has(selected.path) && (
         <p className="warning">
@@ -350,13 +371,21 @@ export default function Results({
     </>
   );
   const reveal = selected && (
-    <button onClick={() => onReveal(selected)} disabled={busy}>
+    <button
+      onClick={() => {
+        if (selected.browse) setSheet(null);
+        onReveal(selected);
+      }}
+      disabled={busy}
+    >
       <Icon name="external" size={15} />
-      Reveal in Finder
+      {selected.browse ? "Show in Finder" : "Reveal in Finder"}
     </button>
   );
   const openFolder = selected?.browse && (
     <button
+      className="primary"
+      disabled={browseDisabled}
       onClick={() => {
         setSheet(null);
         onBrowse(selected.path);
@@ -457,19 +486,19 @@ export default function Results({
               key={row.path}
               className="overview-item"
               data-inspect-path={row.path}
-              onClick={() => {
+              onClick={(event) => {
                 onInspect(row.path);
-                setSheet("inspector");
+                showInspector(event.currentTarget);
               }}
             >
               <Icon name={rowIcon(row)} size={19} />
               <span className="row-copy">
                 <strong>{row.name}</strong>
                 <small>
-                  {row.partial && !row.bytes
+                  {skippedInRow(row) > 0 && !row.bytes
                     ? "Unavailable · not counted"
                     : size(row.bytes) + " allocated"}
-                  {row.partial > 0 && " · Partial scan"}
+                  {skippedInRow(row) > 0 && " · Partial scan"}
                 </small>
               </span>
               <Icon name="right" size={15} />
@@ -540,12 +569,12 @@ export default function Results({
                             aria-current={
                               selected?.path === row.path || undefined
                             }
-                            onClick={() => {
+                            onClick={(event) => {
                               onInspect(row.path);
                               if (
                                 window.matchMedia("(max-width: 800px)").matches
                               )
-                                setSheet("inspector");
+                                showInspector(event.currentTarget);
                             }}
                           >
                             <Icon name={rowIcon(row)} />
@@ -554,8 +583,8 @@ export default function Results({
                         </div>
                       </td>
                       <td>
-                        {row.partial
-                          ? "Partial · " + count(row.partial) + " skipped"
+                        {skippedInRow(row) > 0
+                          ? "Partial · " + count(skippedInRow(row)) + " skipped"
                           : row.category +
                             (row.selectable ? "" : " · inspect only")}
                         {overlap(row.path) && (
@@ -566,7 +595,9 @@ export default function Results({
                         )}
                       </td>
                       <td className="bytes">
-                        {row.partial && !row.bytes ? "—" : size(row.bytes)}
+                        {skippedInRow(row) > 0 && !row.bytes
+                          ? "—"
+                          : size(row.bytes)}
                       </td>
                     </tr>
                   ))}
@@ -601,17 +632,28 @@ export default function Results({
             </div>
             {selected && (
               <aside className="inspector">
-                <Icon name={rowIcon(selected)} size={24} />
-                <h2 dir="auto">{selected.name}</h2>
-                <p className="path">{selected.path}</p>
-                <hr />
-                <strong>{measured(selected)}</strong>
+                {selected.browse ? (
+                  <>
+                    <FolderHeading row={selected} />
+                    <FolderFacts row={selected} />
+                  </>
+                ) : (
+                  <>
+                    <Icon name={rowIcon(selected)} size={24} />
+                    <h2 dir="auto">{selected.name}</h2>
+                    <p className="path">{selected.path}</p>
+                    <hr />
+                    <strong>{measured(selected)}</strong>
+                  </>
+                )}
                 <small>
                   {selected.category}
                   {!selected.selectable && " · inspect only"}
                 </small>
                 {openFolder || (
-                  <button onClick={() => setSheet("inspector")}>
+                  <button
+                    onClick={(event) => showInspector(event.currentTarget)}
+                  >
                     View File Details
                   </button>
                 )}
@@ -624,11 +666,11 @@ export default function Results({
               <Icon name={rowIcon(selected)} />
               <span>
                 {selected.name} · {selected.category} ·{" "}
-                {selected.partial && !selected.bytes
+                {skippedInRow(selected) > 0 && !selected.bytes
                   ? "Unmeasured"
                   : size(selected.bytes)}
               </span>
-              <button onClick={() => setSheet("inspector")}>
+              <button onClick={(event) => showInspector(event.currentTarget)}>
                 Show Inspector
               </button>
             </div>
@@ -681,12 +723,26 @@ export default function Results({
       )}
       {sheet === "inspector" && selected && (
         <Sheet
-          title={selected.name}
+          title={
+            selected.browse
+              ? "Folder details for " + selected.name
+              : selected.name
+          }
+          heading={
+            selected.browse ? <FolderHeading row={selected} /> : undefined
+          }
+          className={selected.browse ? "folder-sheet" : undefined}
+          closeLabel={selected.browse ? "Close" : "Back"}
+          returnFocus={inspectorOpener.current}
           onClose={() => setSheet(null)}
-          action={reveal}
+          action={
+            <>
+              {reveal}
+              {openFolder}
+            </>
+          }
         >
           {detail}
-          {openFolder}
         </Sheet>
       )}
       {sheet === "map" && (
