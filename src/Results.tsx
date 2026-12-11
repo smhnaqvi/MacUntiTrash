@@ -1,6 +1,8 @@
-import { Fragment, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ROWS_PER_PAGE as PAGE, size } from "./model";
 import type { Row, View, VolumeStats } from "./model";
+import Icon from "./Icon";
+import Sheet from "./Sheet";
 import "./results.css";
 
 interface ResultsProps {
@@ -16,6 +18,8 @@ interface ResultsProps {
   onPage: (page: number) => void;
   inspected: string | null;
   onInspect: (path: string | null) => void;
+  ascending: boolean;
+  onSort: () => void;
   failures: ReadonlyMap<string, string>;
 }
 
@@ -24,270 +28,11 @@ const parent = (path: string) =>
   path.substring(0, path.lastIndexOf("/")) || "/";
 const count = (n: number) => n.toLocaleString("en-US");
 
-const paths = {
-  folder: "M2 5h5.5l2 2H18v9H2z M2 7h8",
-  file: "M5 2h7l4 4v12H5z M12 2v5h4",
-  film: "M2 4h16v12H2z M5.5 4v12 M14.5 4v12 M2 8h3 M2 12h3 M15 8h3 M15 12h3",
-  build: "m10 2 7.5 4L10 10 2.5 6z M2.5 10 10 14l7.5-4 M2.5 14l7.5 4 7.5-4",
-  app: "M3 3h14v14H3z M3 7h14 M5.5 5h.2 M8 5h.2",
-  cache: "M3 4h14v4H3z M4 8v9h12V8 M8 11h4",
-  settings:
-    "M3 5h4 M11 5h6 M3 10h8 M15 10h2 M3 15h2 M9 15h8 M7 3v4 M13 8v4 M7 13v4",
-  up: "m12.5 4-6 6 6 6",
-  open: "m7.5 4 6 6-6 6",
-  refresh: "M16.5 8a6.7 6.7 0 1 0 .1 4 M16.5 3.5V8H12",
-  reveal: "M10 4h6v6 M16 4l-8 8 M8 5H4v11h11v-4",
-  info: "M10 9v5 M10 6v.25 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0z",
-};
-function Glyph({ icon }: { icon: keyof typeof paths }) {
-  return (
-    <svg
-      className="result-glyph"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={paths[icon]} />
-    </svg>
-  );
-}
-
-function appearance(row: Row): {
-  icon: keyof typeof paths;
-  tone: string;
-  label: string;
-} {
-  switch (row.category) {
-    case "Cargo incremental build":
-      return { icon: "build", tone: "violet", label: "Cargo build output" };
-    case "Folder":
-      return { icon: "folder", tone: "blue", label: "Folder" };
-    case "App cache":
-      return { icon: "cache", tone: "aqua", label: "App cache" };
-    case "Application":
-      return { icon: "app", tone: "violet", label: "Application" };
-    case "App preferences":
-      return { icon: "settings", tone: "slate", label: "Preferences" };
-    case "Application data":
-    case "Private container":
-      return { icon: "folder", tone: "blue", label: row.category };
-    case "File":
-      if (/\.(mov|mp4|m4v|mkv|avi)$/i.test(row.name)) {
-        return {
-          icon: "film",
-          tone: "aqua",
-          label: row.name.split(".").pop()!.toUpperCase() + " file",
-        };
-      }
-      break;
-  }
-  return { icon: "file", tone: "slate", label: row.category };
-}
-
-function shortEffect(row: Row): string {
-  switch (row.category) {
-    case "Cargo incremental build":
-      return "The next build may take longer.";
-    case "File":
-      return /\.(mov|mp4|m4v|mkv|avi)$/i.test(row.name)
-        ? "Review the original in Finder."
-        : "";
-    case "Application":
-      return "Reinstall to use this app again.";
-    case "App cache":
-      return "May be rebuilt or downloaded again.";
-    case "App preferences":
-      return "Settings may reset.";
-    case "Application data":
-    case "Private container":
-      return "May contain your only copy of a project.";
-    default:
-      return "";
-  }
-}
-
-function Composition({
-  rows,
-  inspected,
-  inspect,
-  busy,
-}: {
-  rows: Row[];
-  busy: boolean;
-  inspected: string | null;
-  inspect: (row: Row) => void;
-}) {
-  const [morePage, setMorePage] = useState<number | null>(null);
-  const moreTrigger = useRef<HTMLButtonElement>(null);
-  const sum = useMemo(() => rows.reduce((a, r) => a + r.bytes, 0), [rows]);
-  if (!sum) return null;
-  const leading = rows.slice(0, 6).filter((r) => r.bytes / sum >= 0.04);
-  const remainder = sum - leading.reduce((a, r) => a + r.bytes, 0);
-  const remainingItems = rows.length - leading.length;
-  const narrowRemainder = remainder / sum < 0.04;
-  const moreLabel =
-    count(remainingItems) +
-    (remainingItems === 1 ? " other item" : " other items");
-  const moreStart = leading.length + (morePage ?? 0) * 6;
-  return (
-    <section
-      className="composition"
-      aria-label="Distribution of reported item sizes"
-    >
-      <div className="composition-caption">
-        <h2>Share of item sizes</h2>
-        <span title="Sum of the listed item sizes. Separate items can share blocks on disk.">
-          {size(sum)}{" "}
-          <span>
-            across {count(rows.length)} {rows.length === 1 ? "item" : "items"}
-          </span>
-        </span>
-      </div>
-      <div className="allocation-bar">
-        {leading.map((row) => {
-          const pct = row.bytes / sum;
-          const percent = new Intl.NumberFormat("en-US", {
-            style: "percent",
-            maximumFractionDigits: 0,
-          }).format(pct);
-          return (
-            <button
-              type="button"
-              className={"allocation-segment tone-" + appearance(row).tone}
-              disabled={busy}
-              key={row.path}
-              style={{ width: 100 * pct + "%" }}
-              aria-label={
-                "Inspect " +
-                row.name +
-                ", " +
-                size(row.bytes) +
-                ", " +
-                percent +
-                " of item sizes"
-              }
-              aria-current={inspected === row.path ? "true" : undefined}
-              title={row.name + " · " + size(row.bytes)}
-              onClick={() => {
-                setMorePage(null);
-                inspect(row);
-              }}
-            >
-              {pct >= 0.17 && (
-                <span className="segment-name" dir="auto">
-                  {row.name}
-                </span>
-              )}
-              {pct >= 0.1 && <span className="segment-percent">{percent}</span>}
-            </button>
-          );
-        })}
-        {remainder > 0 && !narrowRemainder && (
-          <button
-            type="button"
-            ref={moreTrigger}
-            className="allocation-segment allocation-other"
-            disabled={busy}
-            style={{ width: (100 * remainder) / sum + "%" }}
-            aria-expanded={morePage !== null}
-            title={"Inspect " + moreLabel}
-            aria-label={"Inspect " + moreLabel}
-            onClick={() => setMorePage(morePage === null ? 0 : null)}
-          >
-            {remainder / sum >= 0.14 && (
-              <span>{count(remainingItems)} more</span>
-            )}
-          </button>
-        )}
-        {remainder > 0 && narrowRemainder && (
-          <span
-            className="allocation-tail"
-            aria-hidden="true"
-            style={{ width: (100 * remainder) / sum + "%" }}
-          />
-        )}
-      </div>
-      <div className="allocation-scale" aria-hidden="true">
-        <span>0%</span>
-        <span>25%</span>
-        <span>50%</span>
-        <span>75%</span>
-        <span>100%</span>
-      </div>
-      {remainingItems > 0 && narrowRemainder && (
-        <button
-          type="button"
-          ref={moreTrigger}
-          className="allocation-tail-control"
-          disabled={busy}
-          aria-expanded={morePage !== null}
-          onClick={() => setMorePage(morePage === null ? 0 : null)}
-        >
-          {moreLabel} · {size(remainder)}
-        </button>
-      )}
-      {morePage !== null && (
-        <div className="allocation-remainder">
-          <div className="smaller-title">
-            <strong>Other items</strong>
-            <button
-              className="result-control"
-              disabled={busy}
-              onClick={() => {
-                setMorePage(null);
-                moreTrigger.current?.focus();
-              }}
-            >
-              Close
-            </button>
-          </div>
-          {rows.slice(moreStart, moreStart + 6).map((row) => (
-            <button
-              key={row.path}
-              className="smaller-item"
-              disabled={busy}
-              onClick={() => {
-                setMorePage(null);
-                inspect(row);
-              }}
-            >
-              <span dir="auto">{row.name}</span>
-              <b>{size(row.bytes)}</b>
-            </button>
-          ))}
-          {remainingItems > 6 && (
-            <div className="result-pages">
-              <button
-                className="result-control"
-                disabled={busy || !morePage}
-                onClick={() => setMorePage(morePage - 1)}
-              >
-                Previous
-              </button>
-              <span>
-                {morePage + 1} of {count(Math.ceil(remainingItems / 6))}
-              </span>
-              <button
-                className="result-control"
-                disabled={busy || moreStart + 6 >= rows.length}
-                onClick={() => setMorePage(morePage + 1)}
-              >
-                Next
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
 function VolumeSummary({ volume }: { volume: VolumeStats | null }) {
-  if (!volume) return <p className="volume-unavailable">Volume information unavailable.</p>;
+  if (!volume)
+    return (
+      <p className="volume-unavailable">Volume information unavailable.</p>
+    );
   const amounts = [
     { label: "Used", bytes: volume.used },
     { label: "Available", bytes: volume.available },
@@ -295,15 +40,24 @@ function VolumeSummary({ volume }: { volume: VolumeStats | null }) {
   ];
   return (
     <details className="volume-summary">
-      <summary>Volume capacity · {size(volume.available)} available of {size(volume.total)}</summary>
+      <summary>
+        Volume capacity · {size(volume.available)} available of{" "}
+        {size(volume.total)}
+      </summary>
       <div className="volume-meter" aria-hidden="true">
         {amounts.map(({ label, bytes }) => (
-          <span key={label} style={{ width: (bytes / volume.total) * 100 + "%" }} />
+          <span
+            key={label}
+            style={{ width: (bytes / volume.total) * 100 + "%" }}
+          />
         ))}
       </div>
       <ul className="volume-legend">
         {amounts.map(({ label, bytes }) => (
-          <li key={label}><i aria-hidden="true" />{label} <strong>{size(bytes)}</strong></li>
+          <li key={label}>
+            <i aria-hidden="true" />
+            {label} <strong>{size(bytes)}</strong>
+          </li>
         ))}
       </ul>
       <p>Shared APFS storage and system reserves can affect the Other total.</p>
@@ -311,44 +65,116 @@ function VolumeSummary({ volume }: { volume: VolumeStats | null }) {
   );
 }
 
-function ScopeNotice({ view }: { view: View }) {
-  if (!view.skipped && !view.links) return null;
+function rowIcon(row: Row) {
+  if (row.browse) return "folder";
+  if (row.category === "Package") return "package";
+  if (row.category === "Application") return "app";
+  return "file";
+}
+
+function AllocationMap({
+  rows,
+  onInspect,
+}: {
+  rows: Row[];
+  onInspect: (row: Row) => void;
+}) {
+  // Native results are largest first. Keep each color tied to its path when the table sorts.
+  const positive = rows.filter((row) => row.bytes > 0);
+  const leading = positive.slice(0, 6);
+  const remainder = positive.slice(6);
+  const otherBytes = remainder.reduce((sum, row) => sum + row.bytes, 0);
+  const [more, setMore] = useState(false);
+  const [page, setPage] = useState(0);
+  if (!leading.length) return <p>No measured allocations to display.</p>;
+  const items = leading.map((row, i) => ({
+    label: row.name,
+    bytes: row.bytes,
+    path: row.path,
+    color: (i % 4) + 1,
+    activate: () => onInspect(row),
+  }));
+  if (remainder.length)
+    items.push({
+      label: count(remainder.length) + " other items",
+      bytes: otherBytes,
+      path: "",
+      color: 4,
+      activate: () => setMore(true),
+    });
   return (
-    <details className="result-coverage">
-      <summary>
-        <Glyph icon="info" />
-        <span>{view.skipped ? "Partial scan" : "Symbolic links skipped"}</span>
-        <span className="coverage-count">
-          {count(view.skipped + view.links)}{" "}
-          {view.skipped + view.links === 1 ? "entry" : "entries"} omitted
-        </span>
-      </summary>
-      {view.skipped > 0 && (
-        <p>
-          {count(view.skipped)} unavailable, inaccessible or unsupported{" "}
-          {view.skipped === 1 ? "entry was" : "entries were"} omitted from the
-          sizes shown.
-        </p>
+    <section className="allocation" aria-label="Allocation map">
+      <h2>Allocation map</h2>
+      <div className="segments">
+        {items.map((item) => (
+          <button
+            key={item.path}
+            title={item.label + " · " + size(item.bytes)}
+            aria-label={"Inspect " + item.label + ", " + size(item.bytes)}
+            style={{
+              flexGrow: item.bytes,
+              background: `var(--bar${item.color})`,
+            }}
+            onClick={item.activate}
+          />
+        ))}
+      </div>
+      <div className="legend">
+        {items.map((item) => (
+          <button key={item.path} onClick={item.activate}>
+            <i style={{ background: `var(--bar${item.color})` }} />
+            <span dir="auto">
+              {item.label} · {size(item.bytes)}
+            </span>
+          </button>
+        ))}
+      </div>
+      {more && (
+        <div className="other-items">
+          <h2>Other items</h2>
+          {remainder.slice(page * PAGE, (page + 1) * PAGE).map((row) => (
+            <button
+              className="map-row"
+              key={row.path}
+              onClick={() => {
+                setMore(false);
+                onInspect(row);
+              }}
+            >
+              {row.name} · {size(row.bytes)}
+            </button>
+          ))}
+          <Pages page={page} total={remainder.length} onPage={setPage} />
+          <button onClick={() => setMore(false)}>Close other items</button>
+        </div>
       )}
-      {view.links > 0 && (
-        <p>
-          {count(view.links)} symbolic{" "}
-          {view.links === 1 ? "link was" : "links were"} skipped.
-        </p>
-      )}
-      {view.omitted?.length > 0 && (
-        <>
-          <p>Recorded paths</p>
-          <ul>
-            {[...new Set(view.omitted)].map((path) => (
-              <li key={path} dir="auto">
-                {path}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </details>
+    </section>
+  );
+}
+
+function Pages({
+  page,
+  total,
+  onPage,
+}: {
+  page: number;
+  total: number;
+  onPage: (p: number) => void;
+}) {
+  const pages = Math.ceil(total / PAGE);
+  if (pages <= 1) return null;
+  return (
+    <nav className="pages" aria-label="Result pages">
+      <button disabled={!page} onClick={() => onPage(page - 1)}>
+        Previous
+      </button>
+      <span>
+        Page {count(page + 1)} of {count(pages)}
+      </span>
+      <button disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}>
+        Next
+      </button>
+    </nav>
   );
 }
 
@@ -365,32 +191,41 @@ export default function Results({
   onPage,
   inspected,
   onInspect,
+  ascending,
+  onSort,
   failures,
 }: ResultsProps) {
   const list = useRef<HTMLDivElement>(null);
-  const pageCount = Math.max(1, Math.ceil(view.rows.length / PAGE));
-  const visiblePage = Math.min(page, pageCount - 1);
-  const rows = view.rows.slice(visiblePage * PAGE, (visiblePage + 1) * PAGE);
-  const isApp = Boolean(view.app);
-  const protectedKinds = [
-    "Application data",
-    "App preferences",
-    "Private container",
-  ];
-  const groups = isApp
-    ? [
-        {
-          title: "Application & cache",
-          entries: rows.filter((r) => !protectedKinds.includes(r.category)),
-        },
-        {
-          title: "Settings & personal data",
-          entries: rows.filter((r) => protectedKinds.includes(r.category)),
-        },
-      ]
-    : [{ title: "", entries: rows }];
+  const [sheet, setSheet] = useState<"coverage" | "inspector" | "map" | null>(
+    null,
+  );
+  const sorted = useMemo(
+    () =>
+      ascending ? [...view.rows].sort((a, b) => a.bytes - b.bytes) : view.rows,
+    [view.rows, ascending],
+  );
+  const visiblePage = Math.min(
+    page,
+    Math.max(0, Math.ceil(sorted.length / PAGE) - 1),
+  );
+  const rows = sorted.slice(visiblePage * PAGE, (visiblePage + 1) * PAGE);
+  const selected = view.rows.find((row) => row.path === inspected) ?? rows[0];
+  const total = view.rows.reduce((sum, row) => sum + row.bytes, 0);
+  const overview = view.root === "/" && view.folder === "/";
+  const folder = basename(view.folder);
+  const omitted = [...new Set(view.omitted)].filter(
+    (path) =>
+      parent(path) === view.folder &&
+      !view.rows.some((row) => row.path === path),
+  );
+  const partial = view.skipped > 0 || view.links > 0;
+  const hasMap =
+    !view.app &&
+    !overview &&
+    (view.folder === view.root || view.rows.some((row) => row.browse));
   function inspectFromMap(row: Row) {
-    onPage(Math.floor(view.rows.indexOf(row) / PAGE));
+    setSheet(null);
+    onPage(Math.floor(sorted.indexOf(row) / PAGE));
     onInspect(row.path);
     requestAnimationFrame(() =>
       list.current
@@ -399,15 +234,6 @@ export default function Results({
         )
         ?.focus(),
     );
-  }
-  function showPage(next: number) {
-    onPage(next);
-    requestAnimationFrame(() => {
-      list.current
-        ?.querySelector<HTMLButtonElement>("[data-inspect-path]")
-        ?.focus({ preventScroll: true });
-      list.current?.scrollIntoView({ block: "start" });
-    });
   }
   const pickedParents = useMemo(() => {
     const ancestors = new Set<string>();
@@ -430,234 +256,435 @@ export default function Results({
     return "";
   }
 
-  return (
-    <section className="results">
-      <div className="result-location">
-        <div className={"location-icon tone-" + (isApp ? "violet" : "blue")}>
-          <Glyph icon={isApp ? "app" : "folder"} />
-        </div>
-        <div className="location-text">
-          <h1 id="result-heading" tabIndex={-1} dir="auto">
-            {view.folder === "/" ? "Startup disk" : basename(view.folder)}
-          </h1>
-          <div className="location-path" title={view.folder} dir="ltr">
-            {view.folder}
-          </div>
-          {isApp && <div className="bundle-id">{view.app}</div>}
-        </div>
-        <div className="location-actions">
-          {view.folder !== view.root && (
-            <button
-              className="result-control"
-              disabled={busy}
-              onClick={() => onBrowse(parent(view.folder))}
-            >
-              <Glyph icon="up" /> Up one folder
-            </button>
-          )}
-          {(!isApp || view.bundlePresent) && (
-            <button
-              className="result-control"
-              aria-label="Scan again"
-              title="Scan again"
-              disabled={busy}
-              onClick={onRefresh}
-            >
-              <Glyph icon="refresh" />
-            </button>
-          )}
-        </div>
+  function showPage(next: number) {
+    onPage(next);
+    const first = sorted[next * PAGE];
+    if (!first) return;
+    onInspect(first.path);
+    requestAnimationFrame(() =>
+      document
+        .querySelector<HTMLElement>(
+          '[data-inspect-path="' + CSS.escape(first.path) + '"]',
+        )
+        ?.focus(),
+    );
+  }
+  function measured(row: Row) {
+    return row.partial > 0 && !row.bytes
+      ? "Allocation unavailable"
+      : size(row.bytes) + " allocated";
+  }
+  function checkbox(row: Row) {
+    if (!row.selectable || view.root === "/") return null;
+    const conflict = overlap(row.path);
+    return (
+      <input
+        type="checkbox"
+        checked={picked.has(row.path)}
+        disabled={busy || Boolean(conflict)}
+        title={conflict || "Include in review"}
+        aria-label={"Check " + row.path}
+        onChange={() => onToggle(row)}
+      />
+    );
+  }
+  function appRow(row: Row) {
+    return (
+      <div key={row.path} className="app-item">
+        {checkbox(row)}
+        <button
+          data-inspect-path={row.path}
+          className="flat row-target"
+          onClick={() => {
+            onInspect(row.path);
+            setSheet("inspector");
+          }}
+        >
+          <Icon name={rowIcon(row)} size={19} />
+          <span className="row-copy">
+            <strong>
+              {row.path === view.root
+                ? "App bundle"
+                : row.path.slice((view.library?.length ?? 0) + 1)}
+            </strong>
+            <small>
+              {row.path === view.root ? row.path : row.category} ·{" "}
+              {size(row.bytes)} allocated
+            </small>
+          </span>
+        </button>
       </div>
-      {isApp && (
-        <section className="app-scope">
-          <div>
-            <h2>
-              {view.library
-                ? "Library included"
-                : view.bundlePresent
-                  ? "Library access"
-                  : "Review scope"}
-            </h2>
-            <p>
-              {view.library ||
-                (view.bundlePresent
-                  ? "Choose your user Library to check for matching caches, settings and app data."
-                  : "Only the application bundle was reviewed.")}
-            </p>
-          </div>
-          {view.bundlePresent && (
-            <button
-              disabled={busy}
-              className="result-control"
-              onClick={onLibrary}
-            >
-              {view.library ? "Change Library…" : "Choose user Library…"}
-            </button>
-          )}
-          {view.note && <p className="scope-note">{view.note}</p>}
-        </section>
-      )}
-      {!isApp && view.volume !== undefined && <VolumeSummary volume={view.volume} />}
-      {!isApp && (
-        <Composition
-          key={view.session}
-          busy={busy}
-          rows={view.rows}
-          inspected={inspected}
-          inspect={inspectFromMap}
-        />
-      )}
-      {!isApp && view.note && (
-        <p className="folder-note" role="status">
-          {view.note}
+    );
+  }
+  const coverage = (
+    <button
+      className="coverage-label flat"
+      onClick={() => setSheet("coverage")}
+    >
+      {partial && <Icon name="warning" size={15} />}
+      {partial
+        ? `Partial scan · ${count(view.skipped + view.links)} skipped`
+        : "Scan Coverage"}
+    </button>
+  );
+  const measurement = (
+    <div className="measurement">
+      {size(total)} allocated in readable items {partial && coverage}
+    </div>
+  );
+  const map = <AllocationMap rows={view.rows} onInspect={inspectFromMap} />;
+  const detail = selected && (
+    <>
+      <p className="path">{selected.path}</p>
+      <p>
+        {measured(selected)}
+        {selected.partial > 0 && " · Incomplete"}
+      </p>
+      <p>{selected.reason}</p>
+      {overlap(selected.path) && <p>{overlap(selected.path)}</p>}
+      {failures.has(selected.path) && (
+        <p className="warning">
+          Last move failed. {failures.get(selected.path)}
         </p>
       )}
-      <ScopeNotice key={"scope-" + view.session} view={view} />
-      <div className="result-ledger" ref={list}>
-        <div className="ledger-caption">
-          <h2>{isApp ? "Application files" : "Folder contents"}</h2>
-          <span>
-            {isApp ? count(view.rows.length) + " items" : "Largest first"}
-            {pageCount > 1 &&
-              " · " +
-                count(visiblePage * PAGE + 1) +
-                "–" +
-                count(visiblePage * PAGE + rows.length) +
-                " of " +
-                count(view.rows.length)}
+    </>
+  );
+  const reveal = selected && (
+    <button onClick={() => onReveal(selected)} disabled={busy}>
+      <Icon name="external" size={15} />
+      Reveal in Finder
+    </button>
+  );
+  const openFolder = selected?.browse && (
+    <button
+      onClick={() => {
+        setSheet(null);
+        onBrowse(selected.path);
+      }}
+    >
+      Open Folder
+    </button>
+  );
+  return (
+    <section
+      className={
+        "results " +
+        (view.app ? "app-results" : overview ? "overview" : "folder-results")
+      }
+    >
+      {!view.app && !overview && (
+        <header className="breadcrumbs">
+          {view.folder !== view.root && (
+            <button
+              aria-label={"Up to " + basename(parent(view.folder))}
+              onClick={() => onBrowse(parent(view.folder))}
+            >
+              ‹ {basename(parent(view.folder))}
+            </button>
+          )}
+          <span title={view.folder}>
+            {view.folder === view.root
+              ? view.folder.split("/").filter(Boolean).slice(-3).join("  /  ")
+              : folder}
           </span>
-        </div>
-        {view.rows.length === 0 && (
-          <p className="result-empty">
-            {view.skipped
-              ? "No readable items to show at this level."
-              : "No items to review here."}
-          </p>
-        )}
-        {groups
-          .filter((group) => group.entries.length)
-          .map((group) => (
-            <Fragment key={group.title}>
-              {group.title && <h3 className="app-group">{group.title}</h3>}
-              <ul className="item-list">
-                {group.entries.map((row) => {
-                  const look = appearance(row);
-                  const open = inspected === row.path;
-                  const conflict = overlap(row.path);
-                  const failure = failures.get(row.path);
-                  const effect = shortEffect(row);
-                  return (
-                    <li
-                      key={row.path}
-                      className={
-                        "result-item tone-" +
-                        look.tone +
-                        (open ? " is-inspected" : "")
-                      }
-                    >
-                      <div className="item-line">
-                        <div className="item-select">
-                          {row.selectable && (
-                            <input
-                              type="checkbox"
-                              checked={picked.has(row.path)}
-                              aria-label={
-                                "Select " + row.category + ": " + row.path
-                              }
-                              title={conflict || "Include in review"}
-                              disabled={busy || Boolean(conflict)}
-                              onChange={() => onToggle(row)}
-                            />
-                          )}
-                        </div>
-                        <button
-                          className="item-inspect"
-                          disabled={busy}
-                          data-inspect-path={row.path}
-                          aria-expanded={open}
-                          aria-label={"Inspect " + row.name + ", " + look.label}
-                          onClick={() => onInspect(open ? null : row.path)}
-                        >
-                          <span className="file-icon">
-                            <Glyph icon={look.icon} />
-                          </span>
-                          <span className="item-text">
-                            <b dir="auto">{row.name}</b>
-                            <span>
-                              {isApp ? basename(parent(row.path)) + " · " : ""}
-                              {look.label}
-                              {row.partial > 0 && " · Incomplete"}
-                            </span>
-                          </span>
-                        </button>
-                        <span className="item-effect">{effect}</span>
-                        <span className="item-bytes">{size(row.bytes)}</span>
-                        {row.browse ? (
-                          <button
-                            className="row-open"
-                            disabled={busy}
-                            onClick={() => onBrowse(row.path)}
-                            title={"Open " + row.name}
-                            aria-label={"Open folder " + row.name}
-                          >
-                            <Glyph icon="open" />
-                          </button>
-                        ) : (
-                          <span />
-                        )}
-                      </div>
-                      {conflict && <p className="item-message">{conflict}</p>}
-                      {failure && (
-                        <p className="item-message is-failed">
-                          <strong>Last move failed.</strong> {failure}
-                        </p>
-                      )}
-                      {open && (
-                        <div className="item-inspector">
-                          <div>
-                            <p>{row.reason}</p>
-                            <p className="inspector-path" dir="ltr">
-                              {row.path}
-                            </p>
-                          </div>
-                          <button
-                            className="result-control"
-                            disabled={busy}
-                            onClick={() => onReveal(row)}
-                            aria-label={"Reveal " + row.path + " in Finder"}
-                          >
-                            <Glyph icon="reveal" /> Show in Finder
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </Fragment>
+          {hasMap && (
+            <button className="map-toggle" onClick={() => setSheet("map")}>
+              Allocation map
+            </button>
+          )}
+          <button onClick={() => setSheet("coverage")}>Scan Coverage</button>
+        </header>
+      )}
+      <h1 id="result-heading" tabIndex={-1} dir="auto">
+        {overview
+          ? "Storage overview"
+          : view.app
+            ? folder.replace(/\.app$/i, "")
+            : folder}
+      </h1>
+      {view.app ? (
+        <>
+          <p>The app bundle is separate from possible related Library items.</p>
+          {view.rows.filter((row) => row.path === view.root).map(appRow)}
+          <div className="library-choice">
+            <strong>
+              {view.library
+                ? "Possible related items · " + view.library
+                : "No Library folder selected."}
+            </strong>
+            {view.bundlePresent && (
+              <button
+                className={!view.library ? "primary" : ""}
+                onClick={onLibrary}
+              >
+                Choose Library…
+              </button>
+            )}
+          </div>
+          {view.library && (
+            <p>An exact match for {view.app} is not a safety guarantee.</p>
+          )}
+          {rows.filter((row) => row.path !== view.root).map(appRow)}
+          {view.library && view.rows.every((row) => row.path === view.root) && (
+            <p>No related items found in the accessible locations checked.</p>
+          )}
+          {view.note && <p>{view.note}</p>}
+          <button className="app-coverage" onClick={() => setSheet("coverage")}>
+            {partial
+              ? "Partial scan · " +
+                count(view.skipped + view.links) +
+                " skipped"
+              : "Scan Coverage"}
+          </button>
+        </>
+      ) : overview ? (
+        <>
+          <p>Startup disk · Read-only</p>
+          <div className="overview-total">
+            <h2>{size(total)} scanned</h2>
+            {coverage}
+          </div>
+          {rows.map((row) => (
+            <button
+              key={row.path}
+              className="overview-item"
+              data-inspect-path={row.path}
+              onClick={() => {
+                onInspect(row.path);
+                setSheet("inspector");
+              }}
+            >
+              <Icon name={rowIcon(row)} size={19} />
+              <span className="row-copy">
+                <strong>{row.name}</strong>
+                <small>
+                  {row.partial && !row.bytes
+                    ? "Unavailable · not counted"
+                    : size(row.bytes) + " allocated"}
+                  {row.partial > 0 && " · Partial scan"}
+                </small>
+              </span>
+              <Icon name="right" size={15} />
+            </button>
           ))}
-        {pageCount > 1 && (
-          <nav className="result-pages" aria-label="Result pages">
+          {omitted.map((path) => (
+            <div key={path} className="app-item">
+              <Icon name="warning" />
+              <span className="row-copy">
+                <strong>{basename(path)}</strong>
+                <small>Skipped · not counted</small>
+              </span>
+            </div>
+          ))}
+          <Pages page={visiblePage} total={sorted.length} onPage={showPage} />
+          <p>{view.note}</p>
+        </>
+      ) : (
+        <>
+          <p className="location-path">{view.folder}</p>
+          <div className="full-measurement">
+            {hasMap || partial ? (
+              measurement
+            ) : (
+              <span>
+                Files in {folder}{" "}
+                <small>Inspect a row or check a file for review.</small>
+              </span>
+            )}
+          </div>
+          {hasMap && <div className="full-map">{map}</div>}
+          <div
+            className={selected ? "table-layout" : "table-layout empty-layout"}
+            ref={list}
+          >
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">{hasMap ? "Name" : "File name"}</th>
+                    <th scope="col">Status</th>
+                    <th
+                      scope="col"
+                      aria-sort={ascending ? "ascending" : "descending"}
+                    >
+                      <button className="sort flat" onClick={onSort}>
+                        {ascending ? "Size: smallest first" : "Allocated size"}
+                        <span className={ascending ? "ascending" : ""}>
+                          <Icon name="down" size={13} />
+                        </span>
+                      </button>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr
+                      key={row.path}
+                      className={selected?.path === row.path ? "inspected" : ""}
+                    >
+                      <td>
+                        <div className="name-cell">
+                          {checkbox(row)}
+                          <button
+                            className="flat row-target"
+                            data-inspect-path={row.path}
+                            aria-label={"Inspect " + row.name}
+                            aria-current={
+                              selected?.path === row.path || undefined
+                            }
+                            onClick={() => {
+                              onInspect(row.path);
+                              if (
+                                window.matchMedia("(max-width: 800px)").matches
+                              )
+                                setSheet("inspector");
+                            }}
+                          >
+                            <Icon name={rowIcon(row)} />
+                            <span dir="auto">{row.name}</span>
+                          </button>
+                        </div>
+                      </td>
+                      <td>
+                        {row.partial
+                          ? "Partial · " + count(row.partial) + " skipped"
+                          : row.category +
+                            (row.selectable ? "" : " · inspect only")}
+                        {overlap(row.path) && (
+                          <small>{overlap(row.path)}</small>
+                        )}
+                        {failures.has(row.path) && (
+                          <small className="warning">Last move failed</small>
+                        )}
+                      </td>
+                      <td className="bytes">
+                        {row.partial && !row.bytes ? "—" : size(row.bytes)}
+                      </td>
+                    </tr>
+                  ))}
+                  {visiblePage ===
+                    Math.max(0, Math.ceil(sorted.length / PAGE) - 1) &&
+                    omitted.map((path) => (
+                      <tr key={path}>
+                        <td>
+                          <div className="name-cell">
+                            <Icon name="warning" />
+                            {basename(path)}
+                          </div>
+                        </td>
+                        <td className="warning">Skipped · not counted</td>
+                        <td className="bytes">—</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+              {!sorted.length && (
+                <p className="empty">
+                  {partial
+                    ? "No readable items to show at this level."
+                    : "No items to review here."}
+                </p>
+              )}
+              <Pages
+                page={visiblePage}
+                total={sorted.length}
+                onPage={showPage}
+              />
+            </div>
+            {selected && (
+              <aside className="inspector">
+                <Icon name={rowIcon(selected)} size={24} />
+                <h2 dir="auto">{selected.name}</h2>
+                <p className="path">{selected.path}</p>
+                <hr />
+                <strong>{measured(selected)}</strong>
+                <small>
+                  {selected.category}
+                  {!selected.selectable && " · inspect only"}
+                </small>
+                {openFolder || (
+                  <button onClick={() => setSheet("inspector")}>
+                    View File Details
+                  </button>
+                )}
+                {reveal}
+              </aside>
+            )}
+          </div>
+          {selected && (
+            <div className="inspector-disclosure">
+              <Icon name={rowIcon(selected)} />
+              <span>
+                {selected.name} · {selected.category} ·{" "}
+                {selected.partial && !selected.bytes
+                  ? "Unmeasured"
+                  : size(selected.bytes)}
+              </span>
+              <button onClick={() => setSheet("inspector")}>
+                Show Inspector
+              </button>
+            </div>
+          )}
+          <div className="compact-measurement">{measurement}</div>
+          {view.note && <p>{view.note}</p>}
+        </>
+      )}
+      {sheet === "coverage" && (
+        <Sheet
+          title="Scan coverage"
+          closeLabel="Back to Results"
+          onClose={() => setSheet(null)}
+        >
+          <p className="path">{view.folder}</p>
+          <strong>
+            {size(total)} across {count(view.rows.length)} readable items
+          </strong>
+          <p>
+            Separate items may share blocks. {count(view.skipped)} inaccessible,
+            unsupported or out-of-scope entries. {count(view.links)} symbolic
+            links skipped.
+          </p>
+          {!!view.omitted.length && (
+            <ul className="sheet-list">
+              {[...new Set(view.omitted)].map((path) => (
+                <li key={path}>
+                  <Icon name="warning" />
+                  <span className="path">{path}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {view.note && <p>{view.note}</p>}
+          {!view.app && view.volume !== undefined && (
+            <VolumeSummary volume={view.volume} />
+          )}
+          {(!view.app || view.bundlePresent) && (
             <button
-              className="result-control"
-              disabled={busy || !visiblePage}
-              onClick={() => showPage(visiblePage - 1)}
+              onClick={() => {
+                setSheet(null);
+                onRefresh();
+              }}
             >
-              Previous
+              Scan again
             </button>
-            <span>
-              Page {count(visiblePage + 1)} of {count(pageCount)}
-            </span>
-            <button
-              className="result-control"
-              disabled={busy || visiblePage + 1 === pageCount}
-              onClick={() => showPage(visiblePage + 1)}
-            >
-              Next
-            </button>
-          </nav>
-        )}
-      </div>
+          )}
+        </Sheet>
+      )}
+      {sheet === "inspector" && selected && (
+        <Sheet
+          title={selected.name}
+          onClose={() => setSheet(null)}
+          action={reveal}
+        >
+          {detail}
+          {openFolder}
+        </Sheet>
+      )}
+      {sheet === "map" && (
+        <Sheet title="Allocation map" onClose={() => setSheet(null)}>
+          {map}
+        </Sheet>
+      )}
     </section>
   );
 }

@@ -1,99 +1,64 @@
-import { useLayoutEffect, useRef } from "react";
 import type { Row } from "./model";
 import { size } from "./model";
+import Sheet from "./Sheet";
+import Icon from "./Icon";
 
-interface Props {
+export default function ReviewDialog({
+  rows,
+  bytes,
+  onCancel,
+  onMove,
+}: {
   rows: Row[];
   bytes: number;
   onCancel: () => void;
   onMove: () => void;
-}
-
-export default function ReviewDialog({ rows, bytes, onCancel, onMove }: Props) {
-  const panel = useRef<HTMLElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
-  const sensitive = rows.filter((row) => row.sensitive).length;
-  useLayoutEffect(() => {
-    cancel.current?.focus();
-    const containFocus = (event: FocusEvent) => {
-      if (
-        event.target instanceof Node &&
-        !panel.current?.contains(event.target)
-      ) {
-        cancel.current?.focus();
-      }
-    };
-    document.addEventListener("focusin", containFocus);
-    return () => document.removeEventListener("focusin", containFocus);
-  }, []);
-
+}) {
+  const noun = rows.every((row) => row.category === "File") ? "file" : "item";
   return (
-    <div className="backdrop">
-      <section
-        ref={panel}
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="confirm-title"
-        aria-describedby="confirm-effect"
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            onCancel();
-          }
-          if (event.key !== "Tab") return;
-          const controls = panel.current?.querySelectorAll<HTMLElement>(
-            "button:enabled, [tabindex='0']",
-          );
-          if (!controls?.length) return;
-          const first = controls[0],
-            last = controls[controls.length - 1];
-          if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault();
-            last.focus();
-          } else if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault();
-            first.focus();
-          }
-        }}
-      >
-        <h2 id="confirm-title">
-          Move {rows.length} {rows.length === 1 ? "item" : "items"} to Trash?
-        </h2>
-        <p id="confirm-effect">
-          <strong>{size(bytes)}</strong> selected. Space usually becomes
-          available after you empty Trash.
+    <Sheet
+      title={`Move ${rows.length} ${noun}${rows.length === 1 ? "" : "s"} to Trash?`}
+      closeLabel="Cancel"
+      onClose={onCancel}
+      action={
+        <button className="danger" onClick={onMove}>
+          Move to Trash
+        </button>
+      }
+    >
+      <ul className="sheet-list">
+        {rows.map((row) => (
+          <li key={row.path}>
+            <Icon
+              name={
+                row.browse
+                  ? "folder"
+                  : row.category === "Application"
+                    ? "app"
+                    : "file"
+              }
+              size={19}
+            />
+            <div className="row-copy">
+              <strong dir="auto">{row.name}</strong>
+              <span className="path">{row.path}</span>
+              <small>
+                {size(row.bytes)} allocated · {row.reason}
+              </small>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {rows.some((row) => row.sensitive) && (
+        <p className="warning">
+          Check the originals. Selected items may contain personal files or
+          settings.
         </p>
-        {sensitive > 0 && (
-          <p className="personal-caution">
-            Check your files before moving. {sensitive} selected{" "}
-            {sensitive === 1 ? "item may" : "items may"} contain personal data
-            or settings.
-          </p>
-        )}
-        <ul tabIndex={0} aria-label="Items to move to Trash">
-          {rows.map((row) => (
-            <li key={row.path}>
-              <div className="review-item-title">
-                <strong dir="auto">{row.name}</strong>
-                <span>{size(row.bytes)}</span>
-              </div>
-              <div className="path" dir="ltr">
-                {row.path}
-              </div>
-              <div>{row.reason}</div>
-            </li>
-          ))}
-        </ul>
-        <div className="actions">
-          <button ref={cancel} onClick={onCancel}>
-            Cancel
-          </button>
-          <button className="danger" onClick={onMove}>
-            Move to Trash
-          </button>
-        </div>
-      </section>
-    </div>
+      )}
+      <p>
+        {size(bytes)} allocated. Moving to Trash does not free disk space
+        immediately. The amount eventually reclaimed can vary.
+      </p>
+    </Sheet>
   );
 }
