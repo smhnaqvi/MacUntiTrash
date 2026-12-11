@@ -8,6 +8,7 @@ import {
 import type { Row, View, VolumeStats } from "./model";
 import Icon from "./Icon";
 import Sheet from "./Sheet";
+import { StartupVolume, LocationProgress } from "./StorageBars";
 import { FolderFacts, FolderHeading } from "./FolderDetails";
 import "./results.css";
 
@@ -473,6 +474,23 @@ export default function Results({
             {view.scanSummary &&
               " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
           </p>
+          <StartupVolume volume={view.volume} />
+          {view.scanSummary?.locations != null && (
+            <LocationProgress
+              handled={view.scanSummary.locations}
+              total={view.scanSummary.locations}
+            />
+          )}
+          {view.scanSummary?.allocated != null && (
+            <div>
+              <h2>
+                {size(view.scanSummary.allocated)} allocated in measured files
+              </h2>
+              <small>
+                Hard links count once. APFS clones can share blocks.
+              </small>
+            </div>
+          )}
           <div className="overview-total">
             <h2>
               {view.scanSummary

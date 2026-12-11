@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { elapsedTime, size } from "./model";
 import type { VolumeStats } from "./model";
+import { StartupVolume, LocationProgress } from "./StorageBars";
 import type { Source } from "./Start";
 
 export interface ProgressEvent {
@@ -8,6 +9,9 @@ export interface ProgressEvent {
   path: string;
   examined: number;
   skipped: number;
+  allocated?: number;
+  handled?: number;
+  locations?: number | null;
 }
 
 interface Props {
@@ -74,40 +78,36 @@ export default function ScanProgress({
             : "Checking accessible locations"}
         </p>
       </header>
-      {startup && (
-        <dl className="scan-volume" aria-label="Startup volume">
-          {(
-            [
-              ["total", "Startup capacity"],
-              ["used", "Used"],
-              ["available", "Available"],
-            ] as const
-          ).map(([key, label]) => (
-            <div key={key}>
-              <dt>{label}</dt>
-              <dd>
-                {volume ? size(volume[key]) : active ? "Unavailable" : "—"}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      )}
+      {startup && <StartupVolume volume={volume} preparing={!active} />}
       <div>
         <p>Current folder</p>
         <div className="scan-area" dir="auto" title={path}>
           {path || "Waiting for a location…"}
         </div>
       </div>
-      <div
-        className="scan-track"
-        role="progressbar"
-        aria-label="Scan in progress"
-      />
+      {startup ? (
+        <LocationProgress
+          handled={progress?.handled ?? 0}
+          total={progress?.locations}
+        />
+      ) : (
+        <div
+          className="scan-track"
+          role="progressbar"
+          aria-label="Scan in progress"
+        />
+      )}
       {startup && (
         <dl className="scan-metrics" aria-label="Scan activity">
           <div>
             <dt>Entries examined</dt>
             <dd>{(progress?.examined ?? 0).toLocaleString("en-US")}</dd>
+          </div>
+          <div>
+            <dt>Allocated in files</dt>
+            <dd>
+              {progress?.allocated != null ? size(progress.allocated) : "—"}
+            </dd>
           </div>
           <div>
             <dt>Skipped</dt>
@@ -120,7 +120,15 @@ export default function ScanProgress({
         </dl>
       )}
       <div className="scan-actions">
-        <small>Time remaining is unknown during discovery.</small>
+        <small>
+          Time remaining is unknown during discovery.
+          {startup && (
+            <>
+              <br />
+              Hard links count once. APFS clones can share blocks.
+            </>
+          )}
+        </small>
         <button onClick={onStop} disabled={!active || stopping}>
           Cancel
         </button>

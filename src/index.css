@@ -85,7 +85,7 @@ small { font-size: 12px; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   line-height: 1.5; unicode-bidi: plaintext;
 }
-.scan-metrics, .scan-volume {
+.scan-metrics, .scan-volume dl {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -93,9 +93,15 @@ small { font-size: 12px; }
   padding: 10px 12px; background: var(--panel);
   border-block: 1px solid var(--line);
 }
-.active-scan dt { color: var(--muted); }
-.active-scan dd { font-weight: 600; white-space: nowrap; }
-@media (max-height: 480px) { .active-scan { gap: 10px; } }
+.scan-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.scan-volume dt, .active-scan dt { color: var(--muted); }
+.scan-volume dd, .active-scan dd { font-weight: 600; white-space: nowrap; }
+@media (max-height: 480px) { .active-scan { gap: 6px; } }
+.storage-track { height: 7px; margin-top: 6px; background: var(--track); border-radius: 4px; overflow: hidden; }
+.storage-track span, .location-track span { display: block; height: 100%; background: var(--bar1); }
+.location-count { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.location-progress .scan-track { margin-block: 4px; }
+.scan-track.location-track::before { display: none; }
 .scan-track { height: 7px; border-radius: 4px; overflow: hidden; background: var(--track); }
 .scan-track::before { content: ''; display: block; height: 100%; width: 16%; background: var(--bar1); border-radius: inherit; }
 @media (prefers-reduced-motion: no-preference) {
