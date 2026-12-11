@@ -82,7 +82,7 @@ fn scan_counts_entries_including_hard_links_and_skipped_locations() {
     let view = View::browse_with_progress(&dir, &dir, &ACTIVE, &mut |visit| match visit {
         Visit::Entry(_) => examined += 1,
         Visit::Skipped => skipped += 1,
-        Visit::Folder(_) => (),
+        Visit::Folder(_) | Visit::FileAllocation { .. } | Visit::Locations { .. } => (),
     })
     .unwrap();
     assert_eq!((examined, skipped), (5, 2));
@@ -96,6 +96,34 @@ fn scan_counts_entries_including_hard_links_and_skipped_locations() {
         .unwrap();
     assert_eq!(nested["partial"], 0);
     assert_eq!(nested["skippedLinks"], 1);
+}
+
+#[test]
+fn startup_allocation_counts_allocated_blocks_once_across_rows() {
+    let f = Fixture::new();
+    let dir = f.0.join("allocation");
+    fs::create_dir_all(dir.join("album")).unwrap();
+    fs::create_dir_all(dir.join("exports")).unwrap();
+    let photo = dir.join("album/photo");
+    fs::write(&photo, vec![7; 16384]).unwrap();
+    fs::hard_link(&photo, dir.join("exports/alias")).unwrap();
+    symlink(&photo, dir.join("exports/link")).unwrap();
+    fs::write(dir.join("exports/offline.icloud"), b"unavailable").unwrap();
+    let sparse = dir.join("exports/sparse");
+    let file = fs::File::create(&sparse).unwrap();
+    file.set_len(1024 * 1024).unwrap();
+    let expected =
+        512 * (fs::metadata(&photo).unwrap().blocks() + file.metadata().unwrap().blocks());
+    let mut activity = crate::ScanActivity::default();
+    let view = View::browse_with_progress(Path::new("/"), &dir, &ACTIVE, &mut |visit| {
+        activity.observe(visit);
+    })
+    .unwrap();
+    assert_eq!(activity.allocated, expected);
+    assert_eq!(activity.skipped, 2);
+    assert_eq!(activity.shared_files.len(), 1);
+    assert!(activity.locations.is_none()); // Scoped drill-in has no startup queue.
+    assert!(view.entries.values().all(|e| !e.selectable));
 }
 
 #[test]

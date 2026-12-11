@@ -3,6 +3,7 @@ mod navigation;
 use engine::{View, Visit};
 use navigation::Navigation;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -88,8 +89,8 @@ fn volume_snapshot(folder: &Path) -> Value {
 
 fn output_with_volume(view: &mut View, session: u64) -> Value {
     let mut output = view.output(session);
-    if let Some((examined, seconds)) = view.startup_scan {
-        output["scanSummary"] = json!({"examined": examined, "seconds": seconds});
+    if let Some(summary) = &view.startup_scan {
+        output["scanSummary"] = summary.clone();
     }
     if view.app_id.is_none() {
         let volume = view
@@ -98,6 +99,46 @@ fn output_with_volume(view: &mut View, session: u64) -> Value {
         output["volume"] = volume.clone();
     }
     output
+}
+
+#[derive(Default)]
+struct ScanActivity {
+    examined: u64,
+    skipped: u64,
+    allocated: u64,
+    shared_files: HashSet<(u64, u64)>,
+    handled: usize,
+    locations: Option<usize>,
+}
+impl ScanActivity {
+    fn observe<'a>(&mut self, visit: Visit<'a>) -> Option<&'a Path> {
+        match visit {
+            Visit::Folder(folder) => Some(folder),
+            Visit::Entry(folder) => {
+                self.examined += 1;
+                Some(folder)
+            }
+            Visit::Skipped => {
+                self.skipped += 1;
+                None
+            }
+            Visit::FileAllocation { bytes, shared } => {
+                if shared.is_none_or(|key| self.shared_files.insert(key)) {
+                    self.allocated += bytes;
+                }
+                None
+            }
+            Visit::Locations {
+                folder,
+                handled,
+                total,
+            } => {
+                self.handled = handled;
+                self.locations = Some(total);
+                Some(folder)
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -161,21 +202,10 @@ async fn run_scan(
                 "scan-started",
                 json!({"request": request, "volume": volume}),
             );
-            let mut examined = 0u64;
-            let mut skipped = 0u64;
+            let mut activity = ScanActivity::default();
             let mut last_update: Option<Instant> = None;
             let mut report = |visit: Visit<'_>| {
-                let folder = match visit {
-                    Visit::Folder(folder) => folder,
-                    Visit::Entry(folder) => {
-                        examined += 1;
-                        folder
-                    }
-                    Visit::Skipped => {
-                        skipped += 1;
-                        return;
-                    }
-                };
+                let Some(folder) = activity.observe(visit) else { return };
                 let now = Instant::now();
                 if last_update
                     .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(250))
@@ -185,7 +215,8 @@ async fn run_scan(
                         "scan-progress",
                         json!({
                             "request": request, "path": folder.to_string_lossy(),
-                            "examined": examined, "skipped": skipped,
+                            "examined": activity.examined, "skipped": activity.skipped,
+                            "allocated": activity.allocated, "handled": activity.handled, "locations": activity.locations,
                         }),
                     );
                 }
@@ -227,7 +258,10 @@ async fn run_scan(
                 return Err("Scan stopped.".into());
             }
             if startup_scan {
-                view.startup_scan = Some((examined, started.elapsed().as_secs()));
+                view.startup_scan = Some(json!({
+                    "examined": activity.examined, "seconds": started.elapsed().as_secs(),
+                    "allocated": activity.allocated, "locations": activity.locations,
+                }));
             }
             let mut output = output_with_volume(&mut view, slot.0 + 1);
             if mode == "retry" {

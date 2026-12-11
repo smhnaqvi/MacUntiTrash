@@ -46,6 +46,8 @@ const bounds = () =>
     ".scan-track",
     ".scan-actions button",
     ".scan-volume",
+    ".storage-track",
+    ".location-count",
     ".scan-metrics",
   ].flatMap((selector) => {
     const { x, y, width, height } = find(selector)!.getBoundingClientRect();
@@ -69,7 +71,19 @@ async function run() {
   await emit("scan-started", { request, volume });
   await waitFor(() => field("h1") === "Scanning Mac…", "Scanning missing");
   const path = "/Fixture/" + "elongated-segment/".repeat(80);
-  const event = { request, path, examined: 1234567, skipped: 2345 };
+  assert(
+    !find(".scan-track")!.hasAttribute("aria-valuenow"),
+    "Unknown queue reported a fraction",
+  );
+  const event = {
+    request,
+    path,
+    examined: 1234567,
+    skipped: 2345,
+    allocated: 8 * 1024 ** 3,
+    handled: 2,
+    locations: 8,
+  };
   await emit("scan-progress", event);
   await waitFor(() => field(".scan-area") === path, "Progress missing");
   assert(
@@ -83,8 +97,12 @@ async function run() {
     "Path presentation",
   );
   assert(
-    !find(".scan-track")!.hasAttribute("aria-valuenow"),
-    "Determinate progress",
+    find(".location-track")?.getAttribute("aria-valuenow") === "2" &&
+      find(".location-track")?.getAttribute("aria-valuemax") === "8" &&
+      find(".location-track span")?.style.width === "25%" &&
+      find(".storage-track span")?.style.width === "70%" &&
+      field(".scan-metrics > div:nth-child(2) dd") === "8 GiB",
+    "Location, allocation or capacity denominators changed",
   );
   assert(
     bounds().every((v, i) => Math.abs(v - before[i]) <= 1),
@@ -108,6 +126,8 @@ async function run() {
     field("h1") === "Preparing scan…" &&
       field(".scan-metrics dd") === "0" &&
       field(".scan-volume dd") === "—" &&
+      !find(".location-track") &&
+      field(".scan-metrics > div:nth-child(2) dd") === "—" &&
       field(".scan-area") !== path,
     "Stale scan leaked into restart",
   );

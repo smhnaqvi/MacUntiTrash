@@ -111,6 +111,15 @@ pub enum Visit<'a> {
     Folder(&'a Path),
     Entry(&'a Path), // containing directory, including entries we cannot read
     Skipped,
+    FileAllocation {
+        bytes: u64,
+        shared: Option<Key>,
+    },
+    Locations {
+        folder: &'a Path,
+        handled: usize,
+        total: usize,
+    },
 }
 
 fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
@@ -204,7 +213,13 @@ fn measure_in_scope(
         } else if m.is_file() {
             let bytes = m.blocks().saturating_mul(512);
             if m.nlink() == 1 || result.shared.insert(key(&m), bytes).is_none() {
-                result.bytes += bytes
+                result.bytes += bytes;
+                if startup.is_some() {
+                    report(Visit::FileAllocation {
+                        bytes,
+                        shared: (m.nlink() > 1).then(|| key(&m)),
+                    });
+                }
             }
         }
     }
@@ -267,7 +282,7 @@ pub struct View {
     pub links: usize,
     pub note: String,
     pub volume_snapshot: Option<Value>,
-    pub startup_scan: Option<(u64, u64)>, // examined entries and elapsed seconds
+    pub startup_scan: Option<Value>,
 }
 fn protected(path: &Path) -> bool {
     [
@@ -445,10 +460,33 @@ impl View {
         let protected =
             protected(folder) || folder.components().any(|c| c.as_os_str() == "Library");
         let items = fs::read_dir(folder).map_err(|e| e.to_string())?;
-        report(Visit::Folder(folder));
-        for item in items {
+        // Freeze just the startup directory listing. Each queued slot, including a
+        // listing error, is handled once by the existing walk.
+        let (items, total): (Box<dyn Iterator<Item = _>>, Option<usize>) =
+            if startup.is_some() && folder == root {
+                let mut queue = Vec::new();
+                for item in items {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Scan stopped.".into());
+                    }
+                    queue.push(item);
+                }
+                let total = queue.len();
+                (Box::new(queue.into_iter()), Some(total))
+            } else {
+                report(Visit::Folder(folder));
+                (Box::new(items), None)
+            };
+        for (handled, item) in items.enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
+            }
+            if let Some(total) = total {
+                report(Visit::Locations {
+                    folder,
+                    handled,
+                    total,
+                });
             }
             report(Visit::Entry(folder));
             let Ok(item) = item else {
@@ -513,6 +551,13 @@ impl View {
         }
         if cancel.load(Ordering::Relaxed) {
             return Err("Scan stopped.".into());
+        }
+        if let Some(total) = total {
+            report(Visit::Locations {
+                folder,
+                handled: total,
+                total,
+            });
         }
         Ok(view)
     }

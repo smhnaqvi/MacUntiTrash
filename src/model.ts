@@ -32,7 +32,12 @@ export interface View {
   omitted: string[];
   selectedBytes?: number;
   volume?: VolumeStats | null;
-  scanSummary?: { examined: number; seconds: number };
+  scanSummary?: {
+    examined: number;
+    seconds: number;
+    allocated?: number;
+    locations?: number | null;
+  };
   note: string;
 }
 export interface Receipt {
