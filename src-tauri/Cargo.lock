@@ -3129,13 +3129,14 @@ dependencies = [
 name = "spaceglance"
 version = "0.1.8"
 dependencies = [
+ "cc",
  "libc",
+ "plist",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "trash",
- "walkdir",
 ]
 
 [[package]]
