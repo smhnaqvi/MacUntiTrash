@@ -22,6 +22,7 @@ let holdNext = false;
 let unavailablePath: string | null = null;
 let typeFixture = false;
 let nestedFixture = false;
+let paginationFixture = false;
 let rejectValidation = false;
 const typePaths = Array.from({ length: 32 }, (_, i) =>
   "/Fixture/Albums/Track-" + String(i).padStart(2, "0") + ".txt",
@@ -36,12 +37,15 @@ const firstItem = "/Fixture/Albums/First.txt";
 const deepItem = "/Fixture/Albums/Deep/Final.txt";
 function nestedSnapshot(): View {
   const paths = current === root
-    ? [...localPaths, "/Fixture/Albums", "/Fixture/Exports"]
+    ? paginationFixture
+      ? [...Array.from({ length: 100 }, (_, i) => "/Fixture/Row-" + String(i).padStart(3, "0") + ".txt"),
+          "/Fixture/Albums", "/Fixture/Exports"]
+      : [...localPaths, "/Fixture/Albums", "/Fixture/Exports"]
     : current === "/Fixture/Albums"
       ? [...nestedPaths, firstItem, "/Fixture/Albums/Deep"]
       : [deepItem];
   const items = current === root
-    ? [...localPaths, firstItem]
+    ? [...localPaths, firstItem, deepItem]
     : current === "/Fixture/Albums" ? [...nestedPaths, deepItem] : [deepItem];
   const rows: Row[] = paths.map((path) => {
     const browse = ["/Fixture/Albums", "/Fixture/Exports", "/Fixture/Albums/Deep"].includes(path);
@@ -527,6 +531,79 @@ async function run() {
     !!document.querySelector('[aria-label="Up to Fixture"]') &&
       scans().length === beforeValidation.scans,
     "Back did not preserve Up or invoked a scan",
+  );
+
+  async function backTo(name: string) {
+    (await until(
+      () => document.querySelector<HTMLButtonElement>('[aria-label="Back to ' + name + '"]'),
+      "Missing ordinary Back to " + name,
+    )).click();
+  }
+
+  // A direct File Types jump retains ordinary history across each Up.
+  await back("Fixture");
+  await at("Fixture");
+  await typePage();
+  (await typeButton(deepItem)).click();
+  await at("Deep");
+  await back("Albums");
+  await at("Albums");
+  assert(!!button("Back to File Types"), "Type return disappeared after Up");
+  await backTo("Deep");
+  await at("Deep");
+  await back("Albums");
+  await at("Albums");
+  await back("Fixture");
+  await at("Fixture");
+  await backTo("Albums");
+  await at("Albums");
+  await backTo("Deep");
+  await at("Deep");
+  await click("Back to File Types");
+  await at("Fixture");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === deepItem,
+    "Explicit type return lost its original focus",
+  );
+  assert(
+    document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2") &&
+      scans().length === beforeValidation.scans,
+    "Direct type jump lost its page or invoked a scan",
+  );
+
+  // The first and second visits to A have independent page and focus positions.
+  paginationFixture = true;
+  await click("Folders");
+  await open("/Fixture/Albums");
+  await at("Albums");
+  await back("Fixture");
+  await at("Fixture");
+  await click("Next");
+  await until(
+    () => document.querySelector('[data-inspect-path="/Fixture/Albums"]'),
+    "Folder page 2 missing",
+  );
+  await open("/Fixture/Albums");
+  await at("Albums");
+  await back("Fixture");
+  await at("Fixture");
+  await click("Previous");
+  await until(
+    () => !document.querySelector('[data-inspect-path="/Fixture/Albums"]'),
+    "Folder page 1 missing",
+  );
+  await backTo("Albums");
+  await at("Albums");
+  await backTo("Fixture");
+  await at("Fixture");
+  await until(
+    () => document.activeElement?.getAttribute("data-inspect-path") === "/Fixture/Albums",
+    "Back did not restore the first visit's page and focus",
+  );
+  assert(
+    [...document.querySelectorAll(".pages")].some((el) => el.textContent?.includes("Page 2 of 2")) &&
+      scans().length === beforeValidation.scans,
+    "Back restored the wrong page or invoked a scan",
   );
 }
 const output = document.querySelector("output")!;

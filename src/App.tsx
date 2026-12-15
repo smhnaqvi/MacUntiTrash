@@ -25,10 +25,24 @@ interface Position {
   types?: FileTypesPosition | null;
 }
 
+interface TypeOrigin {
+  folder: string;
+  position: Position;
+  previousVisitId?: number;
+}
+
+interface FolderVisit {
+  id: number;
+  path: string;
+  position: Position;
+  typeOrigins: TypeOrigin[];
+}
+
 interface FolderIntent {
   path: string;
   typeItem?: string;
-  back?: boolean;
+  back?: FolderVisit;
+  backToTypes?: TypeOrigin;
 }
 
 function TransferReceipt({
@@ -132,10 +146,10 @@ export default function App() {
   const main = useRef<HTMLElement>(null);
   const shell = useRef<HTMLDivElement>(null);
   const [types, setTypes] = useState<FileTypesPosition | null>(null);
-  const [typeOrigins, setTypeOrigins] = useState<{ folder: string; position: Position }[]>([]);
+  const [typeOrigins, setTypeOrigins] = useState<TypeOrigin[]>([]);
   const typeOrigin = typeOrigins[typeOrigins.length - 1];
-  const [backTrail, setBackTrail] = useState<string[]>([]);
-  const backFolder = backTrail[backTrail.length - 1];
+  const [backTrail, setBackTrail] = useState<FolderVisit[]>([]);
+  const backVisit = backTrail[backTrail.length - 1];
   const [reloadFolder, setReloadFolder] = useState<FolderIntent | null>(null);
   const reloadButton = useRef<HTMLButtonElement>(null);
   const [sidebar, setSidebar] = useState(false);
@@ -332,10 +346,15 @@ export default function App() {
     void browse({ path, typeItem: item });
   }
 
+  function rewindFolderTrail(trail: FolderVisit[], origin: TypeOrigin) {
+    const index = trail.findIndex((visit) => visit.id === origin.previousVisitId);
+    return trail.slice(0, index + 1);
+  }
+
   function backToTypes() {
     if (!view || !typeOrigin || inFlight.current) return;
     if (view.folder !== typeOrigin.folder) {
-      void browse({ path: typeOrigin.folder });
+      void browse({ path: typeOrigin.folder, backToTypes: typeOrigin });
       return;
     }
     cancelFolder();
@@ -343,6 +362,7 @@ export default function App() {
     const position = typeOrigin.position;
     applyPosition(position);
     setTypeOrigins((origins) => origins.slice(0, -1));
+    setBackTrail((trail) => rewindFolderTrail(trail, typeOrigin));
     requestAnimationFrame(() => {
       if (main.current) main.current.scrollTop = position.scrollTop;
       main.current?.querySelector<HTMLElement>(
@@ -366,7 +386,7 @@ export default function App() {
       if (typeItem && path === view.folder) {
         await invoke("validate_type_item", { session: view.session, typeItem });
         if (folderRequest.current !== id) return;
-        setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current }]);
+        setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current, previousVisitId: backVisit?.id }]);
         applyPosition(showTypeItem(view, typeItem));
         requestAnimationFrame(() => main.current?.querySelector<HTMLElement>(
           '[data-inspect-path="' + CSS.escape(typeItem) + '"]',
@@ -388,21 +408,20 @@ export default function App() {
       });
       history.current.set(view.folder, current);
       let saved = history.current.get(next.folder) ?? null;
-      const returnedToTypes = !typeItem && next.folder === typeOrigin?.folder;
       if (typeItem) {
-        setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current }]);
+        setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current, previousVisitId: backVisit?.id }]);
         saved = showTypeItem(next, typeItem);
-      } else if (returnedToTypes && typeOrigin) {
-        saved = typeOrigin.position;
+      } else if (intent.backToTypes) {
+        saved = intent.backToTypes.position;
         setTypeOrigins((origins) => origins.slice(0, -1));
+      } else if (intent.back) {
+        saved = intent.back.position;
+        setTypeOrigins(intent.back.typeOrigins);
       }
       setBackTrail((trail) => {
-        if (returnedToTypes) {
-          const index = trail.lastIndexOf(next.folder);
-          return index >= 0 ? trail.slice(0, index) : [];
-        }
+        if (intent.backToTypes) return rewindFolderTrail(trail, intent.backToTypes);
         if (intent.back) return trail.slice(0, -1);
-        return [...trail.slice(-63), view.folder];
+        return [...trail.slice(-63), { id, path: view.folder, position: current, typeOrigins }];
       });
       restore.current = saved;
       applyPosition(saved);
@@ -692,8 +711,8 @@ export default function App() {
                   picked={picked}
                   onToggle={toggle}
                   onBrowse={(path) => void browse({ path })}
-                  backFolder={backFolder}
-                  onBack={() => backFolder && void browse({ path: backFolder, back: true })}
+                  backFolder={backVisit?.path}
+                  onBack={() => backVisit && void browse({ path: backVisit.path, back: backVisit })}
                   types={types}
                   onTypes={changeTypes}
                   onTypeParent={openTypeParent}
