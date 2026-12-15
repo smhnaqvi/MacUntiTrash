@@ -130,11 +130,12 @@ mockIPC(
         else if (args.mode === "folder") current = root = "/Fixture";
         else if (args.mode !== "refresh")
           throw Error("Unexpected scan: " + args.mode);
-        if (args.mode === "refresh" && removeOnRefresh) {
+        const changed = args.mode === "refresh" && removeOnRefresh;
+        if (changed) {
           removedItem = true;
           removeOnRefresh = false;
         }
-        return snapshot();
+        return { ...snapshot(), ...(args.mode === "refresh" ? { refreshListingChanged: changed } : {}) };
       case "prepare_folder":
         if (holdNext) {
           holdNext = false;
@@ -685,6 +686,71 @@ async function run() {
   await until(
     () => document.activeElement?.getAttribute("data-type-item") === collisionItem,
     "Type return after collision lost focus",
+  );
+
+  // An unchanged child refresh must preserve the parent's independent visit.
+  collisionFixture = false;
+  paginationFixture = true;
+  await click("Scan Coverage");
+  await click("Scan again");
+  await click("Next");
+  await until(
+    () => document.querySelector('[data-inspect-path="/Fixture/Albums"]'),
+    "Parent page 2 missing before refresh",
+  );
+  await open("/Fixture/Albums");
+  await at("Albums");
+  await click("Scan Coverage");
+  await click("Scan again");
+  await until(() => !!button("File Types"), "Child refresh did not finish");
+  await backTo("Fixture");
+  await at("Fixture");
+  await until(
+    () => document.activeElement?.getAttribute("data-inspect-path") === "/Fixture/Albums",
+    "Unchanged child refresh lost parent focus",
+  );
+  assert(
+    [...document.querySelectorAll(".pages")].some((el) => el.textContent?.includes("Page 2 of 2")),
+    "Unchanged child refresh lost parent page",
+  );
+
+  // Refreshing a sibling must preserve an unaffected same-folder type origin.
+  paginationFixture = false;
+  await click("Scan Coverage");
+  await click("Scan again");
+  await until(
+    () => document.querySelector('[data-inspect-path="/Fixture/Albums"]'),
+    "Parent fixture did not reset",
+  );
+  await open("/Fixture/Albums");
+  await at("Albums");
+  await typePage();
+  const sameFolderItem = nestedPaths[30];
+  (await typeButton(sameFolderItem)).click();
+  await until(
+    () => document.activeElement?.getAttribute("data-inspect-path") === sameFolderItem,
+    "Same-folder item did not open",
+  );
+  await back("Fixture");
+  await at("Fixture");
+  await open("/Fixture/Exports");
+  await at("Exports");
+  await click("Scan Coverage");
+  await click("Scan again");
+  await until(() => !!button("File Types"), "Sibling refresh did not finish");
+  await backTo("Fixture");
+  await at("Fixture");
+  await backTo("Albums");
+  await at("Albums");
+  await click("Back to File Types");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === sameFolderItem,
+    "Sibling refresh lost the unaffected type origin",
+  );
+  assert(
+    document.getElementById("file-types-heading")?.textContent === "txt" &&
+      document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2"),
+    "Sibling refresh lost the type category or page",
   );
 }
 const output = document.querySelector("output")!;

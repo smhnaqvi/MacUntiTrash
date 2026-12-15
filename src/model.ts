@@ -42,6 +42,7 @@ export interface View {
   links: number;
   omitted: string[];
   selectedBytes?: number;
+  refreshListingChanged?: boolean;
   volume?: VolumeStats | null;
   scanSummary?: {
     examined: number;

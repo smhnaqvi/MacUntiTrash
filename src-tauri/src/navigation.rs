@@ -57,10 +57,10 @@ impl Navigation {
         self.root = None;
     }
 
-    pub fn refresh(&mut self, old: &View, next: &View) {
+    pub fn refresh(&mut self, old: &View, next: &View) -> bool {
         if old.app_id.is_some() {
             self.invalidate();
-            return;
+            return true;
         }
         let unchanged = old.same_listing(next);
         self.cancel();
@@ -81,6 +81,7 @@ impl Navigation {
                 remember_eviction(&mut self.evicted, &root.folder);
             }
         }
+        !unchanged
     }
 
     pub fn cancel(&mut self) {

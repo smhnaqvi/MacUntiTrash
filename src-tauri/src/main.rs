@@ -290,7 +290,8 @@ async fn run_scan(
             }
             let mut navigation = state.navigation.lock().unwrap();
             if mode == "refresh" {
-                navigation.refresh(checked(&mut slot, session)?, &view);
+                let listing_changed = navigation.refresh(checked(&mut slot, session)?, &view);
+                output["refreshListingChanged"] = json!(listing_changed);
             } else {
                 navigation.invalidate();
             }

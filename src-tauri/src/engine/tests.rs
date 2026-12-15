@@ -536,7 +536,7 @@ fn refreshing_a_changed_child_invalidates_its_editable_ancestors() {
     assert!(visit(&mut nav, &mut current, &a, 3, &[]));
     fs::write(a.join("new"), b"new fixture").unwrap();
     let refreshed = View::browse(&root, &a, &ACTIVE).unwrap();
-    nav.refresh(&current, &refreshed);
+    assert!(nav.refresh(&current, &refreshed));
     current = refreshed;
     assert!(matches!(
         nav.begin(&current, &root, 4, false, None).unwrap(),

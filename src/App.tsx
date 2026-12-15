@@ -475,22 +475,25 @@ export default function App() {
         setHome(false);
         setShowReceipt(false);
         setTypes(null);
-        setTypeOrigins([]);
         if (mode === "refresh" && view) {
           const refreshed = view.folder;
-          const prefix = (folder: string) => folder === "/" ? folder : folder + "/";
-          const affected = (folder: string) => folder === refreshed ||
-            folder.startsWith(prefix(refreshed)) ||
-            refreshed.startsWith(prefix(folder));
+          const within = (folder: string, path: string) =>
+            folder === path || path.startsWith(folder === "/" ? folder : folder + "/");
+          const affected = (folder: string) => within(refreshed, folder) ||
+            (next.refreshListingChanged === true && folder !== "/" && within(folder, refreshed));
+          const validOrigin = ({ folder, position }: TypeOrigin) => !affected(folder) &&
+            !(next.refreshListingChanged && position.focusPath && within(refreshed, position.focusPath));
           for (const folder of history.current.keys()) {
             if (affected(folder)) history.current.delete(folder);
           }
+          setTypeOrigins((origins) => origins.filter(validOrigin));
           setBackTrail((trail) => trail.map((visit) => ({
             ...visit,
             position: affected(visit.path) ? null : visit.position,
-            typeOrigins: [],
+            typeOrigins: visit.typeOrigins.filter(validOrigin),
           })));
         } else {
+          setTypeOrigins([]);
           setBackTrail([]);
           history.current.clear();
         }

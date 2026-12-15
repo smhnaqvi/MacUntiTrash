@@ -151,7 +151,7 @@ fn nav_review_refresh_requires_reload_for_discarded_descendants() {
     visit_cached_or_new(&mut nav, &mut current, &child, 2);
     visit_cached_or_new(&mut nav, &mut current, &parent, 3);
     let mut refreshed = View::browse(root, &parent, &ACTIVE).unwrap();
-    nav.refresh(&current, &refreshed);
+    assert!(!nav.refresh(&current, &refreshed));
     assert!(matches!(
         nav.begin(&refreshed, &child, 4, false, None).unwrap(),
         Preparation::ReloadRequired
