@@ -26,6 +26,7 @@ let paginationFixture = false;
 let removeOnRefresh = false;
 let removedItem = false;
 let collisionFixture = false;
+let startupFixture = false;
 let rejectValidation = false;
 const typePaths = Array.from({ length: 32 }, (_, i) =>
   "/Fixture/Albums/Track-" + String(i).padStart(2, "0") + ".txt",
@@ -83,6 +84,22 @@ function nestedSnapshot(): View {
   };
 }
 function snapshot(): View {
+  if (startupFixture) {
+    const paths = current === "/" ? ["/Fixture"] : removedItem ? [] : [firstItem];
+    const rows: Row[] = paths.map((path) => ({
+      path, name: path.split("/").pop()!, bytes: 8192,
+      category: path === "/Fixture" ? "Folder" : "File",
+      reason: "Synthetic startup fixture", browse: path === "/Fixture",
+      selectable: path !== "/Fixture", partial: 0, sensitive: false,
+    }));
+    return {
+      session: ++session, root, folder: current, app: null, bundlePresent: false,
+      library: null, rows, skipped: 0, links: 0, omitted: [], note: "",
+      fileTypes: current === "/" || !removedItem
+        ? [{ label: "txt", bytes: 8192, count: 1, items: [{ path: firstItem, bytes: 8192 }] }]
+        : [],
+    };
+  }
   if (nestedFixture) return nestedSnapshot();
   const names = typeFixture && current === "/Fixture/Albums"
     ? typePaths.map((path) => path.split("/").pop()!)
@@ -751,6 +768,34 @@ async function run() {
     document.getElementById("file-types-heading")?.textContent === "txt" &&
       document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2"),
     "Sibling refresh lost the type category or page",
+  );
+
+  // The pinned startup overview must not restore a type origin whose item was deleted.
+  startupFixture = true;
+  removedItem = false;
+  if (!button("Scan Mac")) await click("Sidebar");
+  await click("Scan Mac");
+  await at("Storage overview");
+  await click("File Types");
+  (await until(() => document.getElementById("file-type-txt"), "Startup type category missing")).click();
+  (await typeButton(firstItem)).click();
+  await at("Albums");
+  removeOnRefresh = true;
+  await click("Scan Coverage");
+  await click("Scan again");
+  await until(() => removedItem, "Startup item was not removed");
+  await until(() => !!button("File Types"), "Startup child refresh did not finish");
+  await backTo("/");
+  await at("Storage overview");
+  await until(
+    () => document.activeElement?.id === "result-heading",
+    "Startup Back did not focus the overview heading",
+  );
+  assert(
+    button("Folders")?.getAttribute("aria-pressed") === "true" &&
+      !document.querySelector('[data-type-item="' + firstItem + '"]') &&
+      !button("Back to File Types"),
+    "Pinned startup Back restored a deleted File Types item",
   );
 }
 const output = document.querySelector("output")!;

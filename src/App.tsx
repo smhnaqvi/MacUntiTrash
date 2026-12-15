@@ -481,15 +481,17 @@ export default function App() {
             folder === path || path.startsWith(folder === "/" ? folder : folder + "/");
           const affected = (folder: string) => within(refreshed, folder) ||
             (next.refreshListingChanged === true && folder !== "/" && within(folder, refreshed));
-          const validOrigin = ({ folder, position }: TypeOrigin) => !affected(folder) &&
-            !(next.refreshListingChanged && position.focusPath && within(refreshed, position.focusPath));
-          for (const folder of history.current.keys()) {
-            if (affected(folder)) history.current.delete(folder);
+          const validPosition = (folder: string, position: Position | null) =>
+            !affected(folder) && !(next.refreshListingChanged &&
+              position?.types && position.focusPath && within(refreshed, position.focusPath));
+          const validOrigin = ({ folder, position }: TypeOrigin) => validPosition(folder, position);
+          for (const [folder, position] of history.current) {
+            if (!validPosition(folder, position)) history.current.delete(folder);
           }
           setTypeOrigins((origins) => origins.filter(validOrigin));
           setBackTrail((trail) => trail.map((visit) => ({
             ...visit,
-            position: affected(visit.path) ? null : visit.position,
+            position: validPosition(visit.path, visit.position) ? visit.position : null,
             typeOrigins: visit.typeOrigins.filter(validOrigin),
           })));
         } else {
