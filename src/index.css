@@ -123,6 +123,10 @@ small { font-size: 12px; }
 }
 .sheet[open] { display: flex; flex-direction: column; gap: 14px; }
 .sheet::backdrop { background: rgb(25 22 17 / .33); }
+@media (prefers-reduced-motion: no-preference) {
+  .review-sheet::backdrop { animation: review-backdrop-in 240ms ease-out; }
+  @keyframes review-backdrop-in { from { background: transparent; } }
+}
 .sheet-content { min-height: 0; overflow: auto; padding: 3px; display: grid; gap: 13px; overflow-wrap: anywhere; }
 .sheet h2 { font-size: 25px; line-height: 1.35; }
 .sheet-list { display: grid; gap: 12px; }

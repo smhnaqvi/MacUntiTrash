@@ -63,6 +63,7 @@ fn scan_progress_reports_the_folders_that_were_opened() {
     })
     .unwrap();
     assert_eq!(folders.first(), Some(&workspace));
+    assert!(!folders[1..].contains(&workspace));
     assert!(folders.iter().any(|folder| folder != &workspace));
     assert!(folders
         .iter()
@@ -537,9 +538,18 @@ fn refreshing_a_changed_child_invalidates_its_editable_ancestors() {
     let refreshed = View::browse(&root, &a, &ACTIVE).unwrap();
     nav.refresh(&current, &refreshed);
     current = refreshed;
-    assert!(visit(&mut nav, &mut current, &root, 4, &[]));
+    assert!(matches!(
+        nav.begin(&current, &root, 4, false, None).unwrap(),
+        Preparation::ReloadRequired
+    ));
+    let Preparation::Load(cancel) = nav.begin(&current, &root, 5, true, None).unwrap() else {
+        panic!("expected explicit reload of the invalidated ancestor");
+    };
+    let next = View::browse(&root, &root, &cancel).unwrap();
+    nav.finish_load(5, next).unwrap();
+    nav.activate(&mut current, &root, 5, &[], None).unwrap();
     assert!(current.entries[&a].size.bytes > 0);
-    assert!(!visit(&mut nav, &mut current, &b, 5, &[]));
+    assert!(!visit(&mut nav, &mut current, &b, 6, &[]));
 }
 
 #[test]

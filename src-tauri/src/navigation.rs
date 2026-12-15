@@ -25,6 +25,12 @@ fn check_destination(current: &View, path: &Path, type_item: Option<&Path>) -> R
     }
 }
 
+fn remember_eviction(evicted: &mut HashSet<PathBuf>, folder: &Path) {
+    if evicted.len() < MAX_EVICTED {
+        evicted.insert(folder.to_owned());
+    }
+}
+
 struct Pending {
     id: u64,
     path: PathBuf,
@@ -52,19 +58,28 @@ impl Navigation {
     }
 
     pub fn refresh(&mut self, old: &View, next: &View) {
-        if old.app_id.is_some() || old.folder == old.root {
+        if old.app_id.is_some() {
             self.invalidate();
             return;
         }
         let unchanged = old.same_listing(next);
         self.cancel();
         self.recent.retain(|(_, v)| {
-            !v.folder.starts_with(&old.folder) && (unchanged || !old.folder.starts_with(&v.folder))
+            let discard = v.folder.starts_with(&old.folder)
+                || (!unchanged && old.folder.starts_with(&v.folder));
+            if discard {
+                remember_eviction(&mut self.evicted, &v.folder);
+            }
+            !discard
         });
         // The startup overview represents the completed Scan Mac. Only an explicit
         // root scan replaces it; returning from a child must never walk the disk.
-        if !unchanged && old.root != Path::new("/") {
+        if old.folder == old.root {
             self.root = None;
+        } else if !unchanged && old.root != Path::new("/") {
+            if let Some(root) = self.root.take() {
+                remember_eviction(&mut self.evicted, &root.folder);
+            }
         }
     }
 
@@ -96,16 +111,20 @@ impl Navigation {
         self.latest = id;
         self.cancel();
         check_destination(current, path, type_item)?;
-        let cached = self
+        let snapshot = self
             .root
             .iter()
             .chain(self.recent.iter().map(|(_, v)| v))
-            .any(|v| v.folder == path && v.current_folder_identity());
+            .find(|v| v.folder == path);
+        let cached = snapshot.is_some_and(|view| {
+            view.current_folder_identity()
+                && type_item.is_none_or(|item| view.has_current_type_row(item))
+        });
         if !cached && path == Path::new("/") {
             return Err("The startup overview is unavailable. Run Scan Mac again.".into());
         }
         let evicted = self.evicted.len() >= MAX_EVICTED || self.evicted.contains(path);
-        if !cached && !reload && evicted {
+        if !cached && !reload && (evicted || snapshot.is_some()) {
             return Ok(Preparation::ReloadRequired);
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -164,15 +183,19 @@ impl Navigation {
         if !next.current_folder_identity() {
             return Err("Folder changed. Choose it again.".into());
         }
+        if type_item.is_some_and(|item| !next.has_current_type_row(item)) {
+            return Err("Item changed. Scan again to review its folder.".into());
+        }
         next.keep_picks(current, picks)?;
         let mut old = std::mem::replace(current, next);
         old.park();
+        // An explicit reload can replace a stale snapshot still in recent.
+        self.recent
+            .retain(|(_, v)| v.folder != old.folder && v.folder != path);
         if old.folder == old.root {
             self.root = Some(old);
         } else {
             let units = old.snapshot_units();
-            self.recent
-                .retain(|(_, v)| v.folder != old.folder && v.folder != path);
             self.recent.push_front((units, old));
             // Always retain the immediately previous view, even when it alone is oversized.
             while self.recent.len() > 1
@@ -180,9 +203,7 @@ impl Navigation {
                     || self.recent.iter().map(|(n, _)| n).sum::<usize>() > MAX_UNITS)
             {
                 if let Some((_, view)) = self.recent.pop_back() {
-                    if self.evicted.len() < MAX_EVICTED {
-                        self.evicted.insert(view.folder);
-                    }
+                    remember_eviction(&mut self.evicted, &view.folder);
                 }
             }
         }

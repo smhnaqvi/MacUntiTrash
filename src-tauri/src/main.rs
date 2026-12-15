@@ -113,6 +113,7 @@ struct ScanActivity {
 impl ScanActivity {
     fn observe<'a>(&mut self, visit: Visit<'a>) -> Option<&'a Path> {
         match visit {
+            Visit::Folder(folder) if folder == Path::new("/") => None,
             Visit::Folder(folder) => Some(folder),
             Visit::Entry(folder) => {
                 self.examined += 1;
@@ -304,6 +305,21 @@ async fn run_scan(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+fn validate_type_item(
+    state: tauri::State<'_, State>,
+    session: u64,
+    type_item: PathBuf,
+) -> Result<(), String> {
+    let mut slot = state.lock()?;
+    let current = checked(&mut slot, session)?;
+    current.check_type_destination(&current.folder, &type_item)?;
+    if !current.has_current_type_row(&type_item) {
+        return Err("Item changed. Scan again to review its folder.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn prepare_folder(
     app: AppHandle,
     session: u64,
@@ -458,6 +474,7 @@ fn main() {
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![
             run_scan,
+            validate_type_item,
             prepare_folder,
             activate_folder,
             stop_scan,

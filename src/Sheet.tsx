@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { enter, useMotion } from "./motion";
+import { enter, gsap, useMotion } from "./motion";
 
 export default function Sheet({
   title,
@@ -55,8 +55,15 @@ export default function Sheet({
         previous.focus({ preventScroll: true });
     };
   }, [nativeModal, returnFocus]);
-  useMotion(dialog, [], (node) => {
-    enter(node, { y: 8 });
+  useMotion(dialog, [className], (node) => {
+    if (className === "review-sheet") {
+      gsap.fromTo(node, { opacity: 0.7, y: 10, scale: 0.99 }, {
+        opacity: 1, y: 0, scale: 1, duration: 0.24, ease: "power2.out",
+        clearProps: "opacity,transform",
+      });
+    } else {
+      enter(node, { y: 8 });
+    }
   });
   return createPortal(
     <div

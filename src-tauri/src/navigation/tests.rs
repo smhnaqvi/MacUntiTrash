@@ -140,6 +140,104 @@ fn reload_cannot_open_a_replacement_folder() {
 }
 
 #[test]
+fn nav_review_refresh_requires_reload_for_discarded_descendants() {
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    let parent = root.join("folder-00");
+    let child = parent.join("nested");
+    let mut current = View::browse(root, root, &ACTIVE).unwrap();
+    let mut nav = Navigation::default();
+    visit_cached_or_new(&mut nav, &mut current, &parent, 1);
+    visit_cached_or_new(&mut nav, &mut current, &child, 2);
+    visit_cached_or_new(&mut nav, &mut current, &parent, 3);
+    let mut refreshed = View::browse(root, &parent, &ACTIVE).unwrap();
+    nav.refresh(&current, &refreshed);
+    assert!(matches!(
+        nav.begin(&refreshed, &child, 4, false, None).unwrap(),
+        Preparation::ReloadRequired
+    ));
+    assert!(nav.pending.is_none());
+    assert!(matches!(
+        nav.begin(&refreshed, root, 5, false, None).unwrap(),
+        Preparation::Cached
+    ));
+    nav.activate(&mut refreshed, root, 5, &[], None).unwrap();
+    let next = View::browse(root, root, &ACTIVE).unwrap();
+    nav.refresh(&refreshed, &next);
+    assert!(matches!(
+        nav.begin(&next, &parent, 6, false, None).unwrap(),
+        Preparation::ReloadRequired
+    ));
+}
+
+#[test]
+fn nav_review_type_jump_requires_reload_for_missing_or_replaced_rows() {
+    for replaced in [false, true] {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let parent = root.join("folder-00");
+        let folder = parent.join("nested");
+        let original = folder.join("file");
+        let mut current = View::browse(root, root, &ACTIVE).unwrap();
+        let mut nav = Navigation::default();
+        let Preparation::Load(cancel) = nav
+            .begin(&current, &folder, 1, false, Some(&original))
+            .unwrap()
+        else {
+            panic!("expected first load");
+        };
+        let next = View::browse(root, &folder, &cancel).unwrap();
+        nav.finish_load(1, next).unwrap();
+        nav.activate(&mut current, &folder, 1, &[], Some(&original))
+            .unwrap();
+        let item = if replaced {
+            fs::rename(&original, folder.join("old")).unwrap();
+            original
+        } else {
+            folder.join("new")
+        };
+        fs::write(&item, b"fresh").unwrap();
+        assert!(!current.has_current_type_row(&item));
+        visit_cached_or_new(&mut nav, &mut current, &parent, 2);
+        assert!(matches!(
+            nav.begin(&current, &folder, 3, false, Some(&item)).unwrap(),
+            Preparation::ReloadRequired
+        ));
+        assert!(nav.pending.is_none());
+        let Preparation::Load(cancel) = nav.begin(&current, &folder, 4, true, Some(&item)).unwrap()
+        else {
+            panic!("expected explicit reload");
+        };
+        let next = View::browse(root, &folder, &cancel).unwrap();
+        nav.finish_load(4, next).unwrap();
+        nav.activate(&mut current, &folder, 4, &[], Some(&item))
+            .unwrap();
+        assert!(current.has_current_type_row(&item));
+    }
+}
+
+#[test]
+fn type_jump_refuses_a_loaded_view_without_the_requested_row() {
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    let folder = root.join("folder-00/nested");
+    let item = folder.join("new");
+    let stale = View::browse(root, &folder, &ACTIVE).unwrap();
+    fs::write(&item, b"fresh").unwrap();
+    let mut current = View::browse(root, root, &ACTIVE).unwrap();
+    let mut nav = Navigation::default();
+    assert!(matches!(
+        nav.begin(&current, &folder, 1, false, Some(&item)).unwrap(),
+        Preparation::Load(_)
+    ));
+    nav.finish_load(1, stale).unwrap();
+    assert!(nav
+        .activate(&mut current, &folder, 1, &[], Some(&item))
+        .is_err());
+    assert_eq!(&current.folder, root);
+}
+
+#[test]
 fn type_jump_rechecks_the_item_before_activating_a_cached_folder() {
     let fixture = Fixture::new();
     let root = &fixture.0;

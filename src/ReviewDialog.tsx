@@ -17,6 +17,7 @@ export default function ReviewDialog({
   const noun = rows.every((row) => row.category === "File") ? "file" : "item";
   return (
     <Sheet
+      className="review-sheet"
       title={`Move ${rows.length} ${noun}${rows.length === 1 ? "" : "s"} to Trash?`}
       closeLabel="Cancel"
       onClose={onCancel}

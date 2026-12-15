@@ -28,6 +28,7 @@ interface Position {
 interface FolderIntent {
   path: string;
   typeItem?: string;
+  back?: boolean;
 }
 
 function TransferReceipt({
@@ -131,7 +132,10 @@ export default function App() {
   const main = useRef<HTMLElement>(null);
   const shell = useRef<HTMLDivElement>(null);
   const [types, setTypes] = useState<FileTypesPosition | null>(null);
-  const [typeOrigin, setTypeOrigin] = useState<{ folder: string; position: Position } | null>(null);
+  const [typeOrigins, setTypeOrigins] = useState<{ folder: string; position: Position }[]>([]);
+  const typeOrigin = typeOrigins[typeOrigins.length - 1];
+  const [backTrail, setBackTrail] = useState<string[]>([]);
+  const backFolder = backTrail[backTrail.length - 1];
   const [reloadFolder, setReloadFolder] = useState<FolderIntent | null>(null);
   const reloadButton = useRef<HTMLButtonElement>(null);
   const [sidebar, setSidebar] = useState(false);
@@ -191,6 +195,10 @@ export default function App() {
   useMotion(main, [startVisible, showReceipt], (root) => {
     const panel = root.querySelector(".start, .receipt");
     if (panel) enter(panel);
+  });
+  useMotion(shell, [message, reloadFolder], (root) => {
+    const notice = root.querySelector(".notice");
+    if (notice && (message || reloadFolder)) enter(notice, { y: 4 });
   });
   useLayoutEffect(() => {
     if (reloadFolder) reloadButton.current?.focus();
@@ -320,18 +328,7 @@ export default function App() {
   }
 
   function openTypeParent(item: string) {
-    if (!view || inFlight.current) return;
     const path = item.slice(0, item.lastIndexOf("/")) || "/";
-    if (path === view.folder) {
-      cancelFolder();
-      setReloadFolder(null);
-      setTypeOrigin({ folder: view.folder, position: capturePosition(path, item) });
-      applyPosition(showTypeItem(view, item));
-      requestAnimationFrame(() => main.current?.querySelector<HTMLElement>(
-        '[data-inspect-path="' + CSS.escape(item) + '"]',
-      )?.focus());
-      return;
-    }
     void browse({ path, typeItem: item });
   }
 
@@ -341,9 +338,11 @@ export default function App() {
       void browse({ path: typeOrigin.folder });
       return;
     }
+    cancelFolder();
+    setReloadFolder(null);
     const position = typeOrigin.position;
     applyPosition(position);
-    setTypeOrigin(null);
+    setTypeOrigins((origins) => origins.slice(0, -1));
     requestAnimationFrame(() => {
       if (main.current) main.current.scrollTop = position.scrollTop;
       main.current?.querySelector<HTMLElement>(
@@ -364,6 +363,16 @@ export default function App() {
     const current = capturePosition(path, typeItem);
     const args = { path, typeItem: typeItem ?? null, session: view.session, request: id };
     try {
+      if (typeItem && path === view.folder) {
+        await invoke("validate_type_item", { session: view.session, typeItem });
+        if (folderRequest.current !== id) return;
+        setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current }]);
+        applyPosition(showTypeItem(view, typeItem));
+        requestAnimationFrame(() => main.current?.querySelector<HTMLElement>(
+          '[data-inspect-path="' + CSS.escape(typeItem) + '"]',
+        )?.focus());
+        return;
+      }
       const result = await invoke<"ready" | "reloadRequired">("prepare_folder", { ...args, reload });
       if (folderRequest.current !== id) return;
       if (result === "reloadRequired") {
@@ -379,13 +388,22 @@ export default function App() {
       });
       history.current.set(view.folder, current);
       let saved = history.current.get(next.folder) ?? null;
+      const returnedToTypes = !typeItem && next.folder === typeOrigin?.folder;
       if (typeItem) {
-        setTypeOrigin({ folder: view.folder, position: current });
+        setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current }]);
         saved = showTypeItem(next, typeItem);
-      } else if (typeOrigin && next.folder === typeOrigin.folder) {
+      } else if (returnedToTypes && typeOrigin) {
         saved = typeOrigin.position;
-        setTypeOrigin(null);
+        setTypeOrigins((origins) => origins.slice(0, -1));
       }
+      setBackTrail((trail) => {
+        if (returnedToTypes) {
+          const index = trail.lastIndexOf(next.folder);
+          return index >= 0 ? trail.slice(0, index) : [];
+        }
+        if (intent.back) return trail.slice(0, -1);
+        return [...trail.slice(-63), view.folder];
+      });
       restore.current = saved;
       applyPosition(saved);
       setView(next);
@@ -438,7 +456,8 @@ export default function App() {
         setHome(false);
         setShowReceipt(false);
         setTypes(null);
-        setTypeOrigin(null);
+        setTypeOrigins([]);
+        if (mode !== "refresh") setBackTrail([]);
         if (mode === "refresh" && view && view.folder !== view.root) {
           for (const folder of history.current.keys()) {
             if (folder === view.folder || folder.startsWith(view.folder + "/"))
@@ -506,8 +525,9 @@ export default function App() {
         { session: view?.session, paths: [...picked] },
       );
       restore.current = "receipt";
+      setBackTrail([]);
       setTypes(null);
-      setTypeOrigin(null);
+      setTypeOrigins([]);
       history.current.clear();
       setReceipt(result.receipt);
       setShowReceipt(true);
@@ -672,6 +692,8 @@ export default function App() {
                   picked={picked}
                   onToggle={toggle}
                   onBrowse={(path) => void browse({ path })}
+                  backFolder={backFolder}
+                  onBack={() => backFolder && void browse({ path: backFolder, back: true })}
                   types={types}
                   onTypes={changeTypes}
                   onTypeParent={openTypeParent}

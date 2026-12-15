@@ -11,6 +11,7 @@ interface Args {
   reload?: boolean;
   typeItem?: string | null;
   request?: number;
+  session?: number;
 }
 const calls: { cmd: string; args: Args }[] = [];
 let session = 0,
@@ -20,10 +21,45 @@ let releaseLoad: (() => void) | undefined;
 let holdNext = false;
 let unavailablePath: string | null = null;
 let typeFixture = false;
+let nestedFixture = false;
+let rejectValidation = false;
 const typePaths = Array.from({ length: 32 }, (_, i) =>
   "/Fixture/Albums/Track-" + String(i).padStart(2, "0") + ".txt",
 );
+const localPaths = Array.from({ length: 31 }, (_, i) =>
+  "/Fixture/Local-" + String(i).padStart(2, "0") + ".txt",
+);
+const nestedPaths = Array.from({ length: 31 }, (_, i) =>
+  "/Fixture/Albums/Local-" + String(i).padStart(2, "0") + ".txt",
+);
+const firstItem = "/Fixture/Albums/First.txt";
+const deepItem = "/Fixture/Albums/Deep/Final.txt";
+function nestedSnapshot(): View {
+  const paths = current === root
+    ? [...localPaths, "/Fixture/Albums", "/Fixture/Exports"]
+    : current === "/Fixture/Albums"
+      ? [...nestedPaths, firstItem, "/Fixture/Albums/Deep"]
+      : [deepItem];
+  const items = current === root
+    ? [...localPaths, firstItem]
+    : current === "/Fixture/Albums" ? [...nestedPaths, deepItem] : [deepItem];
+  const rows: Row[] = paths.map((path) => {
+    const browse = ["/Fixture/Albums", "/Fixture/Exports", "/Fixture/Albums/Deep"].includes(path);
+    return {
+      path, name: path.split("/").pop()!, bytes: 8192,
+      category: browse ? "Folder" : "File", reason: "Synthetic navigation fixture",
+      browse, selectable: !browse, partial: 0, sensitive: false,
+    };
+  });
+  return {
+    session: ++session, root, folder: current, app: null, bundlePresent: false,
+    library: null, rows, skipped: 0, links: 0, omitted: [], note: "",
+    fileTypes: [{ label: "txt", bytes: 8192 * items.length, count: items.length,
+      items: items.map((path) => ({ path, bytes: 8192 })) }],
+  };
+}
 function snapshot(): View {
+  if (nestedFixture) return nestedSnapshot();
   const names = typeFixture && current === "/Fixture/Albums"
     ? typePaths.map((path) => path.split("/").pop()!)
     : current === root ? ["Albums", "Exports"] : ["Notes.txt", "Draft.txt"];
@@ -84,6 +120,12 @@ mockIPC(
       case "activate_folder":
         current = args.path!;
         return snapshot();
+      case "validate_type_item":
+        if (rejectValidation) {
+          rejectValidation = false;
+          throw Error("File changed. Scan this folder again.");
+        }
+        return;
       case "stop_scan":
         return;
       case "reveal_in_finder":
@@ -376,6 +418,116 @@ async function run() {
     "File type category or page was not restored",
   );
   assert(scans().length === scanCount, "File type navigation invoked a scan");
+
+  // Same-folder opens validate the original file identity before changing the view.
+  nestedFixture = true;
+  await click("Folders");
+  await open("/Fixture/Albums");
+  await at("Albums");
+  await back("Fixture");
+  await at("Fixture");
+  async function typePage() {
+    await click("File Types");
+    (await until(() => document.getElementById("file-type-txt"), "Missing txt category")).click();
+    await click("Next");
+  }
+  const typeButton = (path: string) =>
+    until(
+      () => document.querySelector<HTMLButtonElement>('[data-type-item="' + path + '"]'),
+      "Missing type item " + path,
+    );
+  const validationCount = () => calls.filter((c) => c.cmd === "validate_type_item").length;
+  await typePage();
+  const local = localPaths[30];
+  const beforeValidation = {
+    validations: validationCount(), activations: activations().length, scans: scans().length,
+  };
+  rejectValidation = true;
+  (await typeButton(local)).click();
+  await until(() => document.querySelector('[role="alert"]')?.textContent?.includes("File changed"),
+    "Stale file validation error missing");
+  assert(
+    document.getElementById("file-types-heading")?.textContent === "txt" &&
+      document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2") &&
+      validationCount() === beforeValidation.validations + 1 &&
+      activations().length === beforeValidation.activations &&
+      scans().length === beforeValidation.scans,
+    "Rejected validation changed the view or scanned",
+  );
+  (await typeButton(local)).click();
+  await until(
+    () => document.activeElement?.getAttribute("data-inspect-path") === local,
+    "Validated local file did not open",
+  );
+  const validation = calls.filter((c) => c.cmd === "validate_type_item").slice(-1)[0];
+  assert(validation.args.typeItem === local && !!validation.args.session,
+    "Local validation lacked item or session");
+
+  // A delayed child preparation must not win after returning to the type list.
+  const beforeDelayed = activations().length;
+  const release = await hold("/Fixture/Albums");
+  const stops = calls.filter((c) => c.cmd === "stop_scan").length;
+  await click("Back to File Types");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === local,
+    "Same-folder Back did not restore focus",
+  );
+  release();
+  await frame();
+  assert(
+    heading() === "Fixture" && activations().length === beforeDelayed &&
+      document.getElementById("file-types-heading")?.textContent === "txt" &&
+      calls.filter((c) => c.cmd === "stop_scan").length === stops + 1,
+    "Delayed child navigation overrode Back to File Types",
+  );
+
+  // Each jump retains its own category, page and focused item.
+  (await typeButton(firstItem)).click();
+  await at("Albums");
+  await typePage();
+  (await typeButton(deepItem)).click();
+  await at("Deep");
+  await click("Back to File Types");
+  await at("Albums");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === deepItem,
+    "First nested Back did not restore focus",
+  );
+  assert(
+    document.getElementById("file-types-heading")?.textContent === "txt" &&
+      document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2"),
+    "First nested Back lost category or page",
+  );
+  await click("Back to File Types");
+  await at("Fixture");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === firstItem,
+    "Second nested Back did not restore focus",
+  );
+  assert(
+    document.getElementById("file-types-heading")?.textContent === "txt" &&
+      document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2") &&
+      scans().length === beforeValidation.scans,
+    "Second nested Back lost category or page, or invoked a scan",
+  );
+
+  // Up follows the hierarchy; Back restores the previous visited folder.
+  await click("Folders");
+  await open("/Fixture/Albums");
+  await at("Albums");
+  await back("Fixture");
+  await at("Fixture");
+  const backToAlbums = await until(
+    () => document.querySelector<HTMLButtonElement>('[aria-label="Back to Albums"]'),
+    "Back to previous folder missing",
+  );
+  backToAlbums.click();
+  await at("Albums");
+  assert(
+    !!document.querySelector('[aria-label="Up to Fixture"]') &&
+      scans().length === beforeValidation.scans,
+    "Back did not preserve Up or invoked a scan",
+  );
 }
 const output = document.querySelector("output")!;
 run()

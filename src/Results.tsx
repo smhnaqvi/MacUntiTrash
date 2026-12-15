@@ -20,6 +20,8 @@ interface ResultsProps {
   picked: ReadonlySet<string>;
   onToggle: (row: Row) => void;
   onBrowse: (path: string) => void;
+  backFolder?: string;
+  onBack: () => void;
   onRefresh: () => void;
   onLibrary: () => void;
   onReveal: (path: string) => void;
@@ -198,6 +200,8 @@ export default function Results({
   picked,
   onToggle,
   onBrowse,
+  backFolder,
+  onBack,
   onRefresh,
   onLibrary,
   onReveal,
@@ -455,6 +459,11 @@ export default function Results({
       )}
       {!view.app && (
         <div className="result-view-switch">
+          {backFolder && !onBackToTypes && (
+            <button disabled={browseDisabled} aria-label={"Back to " + basename(backFolder)} onClick={onBack}>
+              Back
+            </button>
+          )}
           {onBackToTypes && (
             <button disabled={browseDisabled} onClick={onBackToTypes}>
               Back to File Types
@@ -469,15 +478,18 @@ export default function Results({
         </div>
       )}
       {types && !view.app ? (
-        <FileTypes
-          categories={view.fileTypes ?? null}
-          position={types}
-          onPosition={onTypes}
-          busy={busy}
-          onReveal={onReveal}
-          onTypeParent={onTypeParent}
-          onRefresh={onRefresh}
-        />
+        <>
+          {overview && coverage}
+          <FileTypes
+            categories={view.fileTypes ?? null}
+            position={types}
+            onPosition={onTypes}
+            busy={busy}
+            onReveal={onReveal}
+            onTypeParent={onTypeParent}
+            onRefresh={onRefresh}
+          />
+        </>
       ) : view.app ? (
         <>
           <p>The app bundle is separate from possible related Library items.</p>

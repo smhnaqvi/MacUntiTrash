@@ -506,10 +506,8 @@ impl View {
         let protected =
             protected(folder) || folder.components().any(|c| c.as_os_str() == "Library");
         let items = fs::read_dir(folder).map_err(|e| e.to_string())?;
+        report(Visit::Folder(folder));
         let startup_root = startup.is_some() && folder == root;
-        if !startup_root {
-            report(Visit::Folder(folder));
-        }
         let mut items_in_order = Vec::new();
         for item in items {
             if cancel.load(Ordering::Relaxed) {
@@ -664,6 +662,13 @@ impl View {
             .map(|e| 1 + e.size.shared.len() + e.size.omitted.len())
             .sum::<usize>()
             + self.file_types.iter().flatten().map(Category::detail_count).sum::<usize>()
+    }
+    pub fn has_current_type_row(&self, item: &Path) -> bool {
+        item.parent() == Some(self.folder.as_path())
+            && self
+                .entries
+                .get(item)
+                .is_some_and(|entry| local(item).is_ok_and(|m| key(&m) == entry.identity))
     }
     pub fn check_type_destination(&self, folder: &Path, item: &Path) -> Result<(), String> {
         if self.app_id.is_some()
