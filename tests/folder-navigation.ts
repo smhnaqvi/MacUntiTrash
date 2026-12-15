@@ -23,6 +23,9 @@ let unavailablePath: string | null = null;
 let typeFixture = false;
 let nestedFixture = false;
 let paginationFixture = false;
+let removeOnRefresh = false;
+let removedItem = false;
+let collisionFixture = false;
 let rejectValidation = false;
 const typePaths = Array.from({ length: 32 }, (_, i) =>
   "/Fixture/Albums/Track-" + String(i).padStart(2, "0") + ".txt",
@@ -36,16 +39,33 @@ const nestedPaths = Array.from({ length: 31 }, (_, i) =>
 const firstItem = "/Fixture/Albums/First.txt";
 const deepItem = "/Fixture/Albums/Deep/Final.txt";
 function nestedSnapshot(): View {
+  if (collisionFixture) {
+    const folder = "/Fixture/File Types";
+    const paths = current === root ? [folder] : current === folder
+      ? [folder + "/First.txt", folder + "/Deep"] : [folder + "/Deep/Final.txt"];
+    const rows: Row[] = paths.map((path) => ({
+      path, name: path.split("/").pop()!, bytes: 8192,
+      category: path.endsWith(".txt") ? "File" : "Folder",
+      reason: "Synthetic navigation fixture", browse: !path.endsWith(".txt"),
+      selectable: path.endsWith(".txt"), partial: 0, sensitive: false,
+    }));
+    return {
+      session: ++session, root, folder: current, app: null, bundlePresent: false,
+      library: null, rows, skipped: 0, links: 0, omitted: [], note: "",
+      fileTypes: [{ label: "txt", bytes: 8192, count: 1,
+        items: [{ path: folder + "/First.txt", bytes: 8192 }] }],
+    };
+  }
   const paths = current === root
     ? paginationFixture
       ? [...Array.from({ length: 100 }, (_, i) => "/Fixture/Row-" + String(i).padStart(3, "0") + ".txt"),
           "/Fixture/Albums", "/Fixture/Exports"]
       : [...localPaths, "/Fixture/Albums", "/Fixture/Exports"]
     : current === "/Fixture/Albums"
-      ? [...nestedPaths, firstItem, "/Fixture/Albums/Deep"]
+      ? [...nestedPaths, ...(removedItem ? [] : [firstItem]), "/Fixture/Albums/Deep"]
       : [deepItem];
   const items = current === root
-    ? [...localPaths, firstItem, deepItem]
+    ? [...localPaths, ...(removedItem ? [] : [firstItem]), deepItem]
     : current === "/Fixture/Albums" ? [...nestedPaths, deepItem] : [deepItem];
   const rows: Row[] = paths.map((path) => {
     const browse = ["/Fixture/Albums", "/Fixture/Exports", "/Fixture/Albums/Deep"].includes(path);
@@ -110,6 +130,10 @@ mockIPC(
         else if (args.mode === "folder") current = root = "/Fixture";
         else if (args.mode !== "refresh")
           throw Error("Unexpected scan: " + args.mode);
+        if (args.mode === "refresh" && removeOnRefresh) {
+          removedItem = true;
+          removeOnRefresh = false;
+        }
         return snapshot();
       case "prepare_folder":
         if (holdNext) {
@@ -522,7 +546,7 @@ async function run() {
   await back("Fixture");
   await at("Fixture");
   const backToAlbums = await until(
-    () => document.querySelector<HTMLButtonElement>('[aria-label="Back to Albums"]'),
+    () => document.querySelector<HTMLButtonElement>('[aria-label="Back to folder Albums"]'),
     "Back to previous folder missing",
   );
   backToAlbums.click();
@@ -535,7 +559,7 @@ async function run() {
 
   async function backTo(name: string) {
     (await until(
-      () => document.querySelector<HTMLButtonElement>('[aria-label="Back to ' + name + '"]'),
+      () => document.querySelector<HTMLButtonElement>('[aria-label="Back to folder ' + name + '"]'),
       "Missing ordinary Back to " + name,
     )).click();
   }
@@ -604,6 +628,63 @@ async function run() {
     [...document.querySelectorAll(".pages")].some((el) => el.textContent?.includes("Page 2 of 2")) &&
       scans().length === beforeValidation.scans,
     "Back restored the wrong page or invoked a scan",
+  );
+
+  // Refresh expires type origins saved inside older normal Back visits.
+  paginationFixture = false;
+  await click("Scan Coverage");
+  await click("Scan again");
+  await until(() => !!button("File Types"), "Initial refresh did not finish");
+  await typePage();
+  (await typeButton(firstItem)).click();
+  await at("Albums");
+  await back("Fixture");
+  await at("Fixture");
+  removeOnRefresh = true;
+  const refreshCount = scans().length;
+  await click("Scan Coverage");
+  await click("Scan again");
+  await until(() => removedItem, "Refresh did not remove the fixture item");
+  await until(() => !!button("File Types"), "Refresh did not finish");
+  unavailablePath = "/Fixture/Albums";
+  await backTo("Albums");
+  await click("Scan Folder");
+  await at("Albums");
+  assert(
+    !button("Back to File Types") &&
+      !document.querySelector('[data-inspect-path="' + firstItem + '"]') &&
+      document.activeElement?.getAttribute("data-type-item") !== firstItem &&
+      scans().length === refreshCount + 1,
+    "Back after refresh restored an expired File Types origin",
+  );
+  const reload = calls.filter((c) => c.cmd === "prepare_folder").slice(-1)[0];
+  assert(reload.args.path === "/Fixture/Albums" && reload.args.reload === true,
+    "Back did not explicitly reload the unavailable folder");
+
+  // A folder named File Types must have a distinct accessible Back name.
+  collisionFixture = true;
+  await back("Fixture");
+  await at("Fixture");
+  await click("File Types");
+  (await until(() => document.getElementById("file-type-txt"), "Missing collision category")).click();
+  const collisionItem = "/Fixture/File Types/First.txt";
+  (await typeButton(collisionItem)).click();
+  await at("File Types");
+  await open("/Fixture/File Types/Deep");
+  await at("Deep");
+  assert(
+    !!document.querySelector('[aria-label="Back to folder File Types"]') &&
+      !!button("Back to File Types") &&
+      !document.querySelector('[aria-label="Back to File Types"]'),
+    "Folder Back and File Types Back have ambiguous accessible names",
+  );
+  await backTo("File Types");
+  await at("File Types");
+  await click("Back to File Types");
+  await at("Fixture");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === collisionItem,
+    "Type return after collision lost focus",
   );
 }
 const output = document.querySelector("output")!;

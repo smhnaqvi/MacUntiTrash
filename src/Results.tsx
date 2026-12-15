@@ -460,7 +460,7 @@ export default function Results({
       {!view.app && (
         <div className="result-view-switch">
           {backFolder && (
-            <button disabled={browseDisabled} aria-label={"Back to " + basename(backFolder)} onClick={onBack}>
+            <button disabled={browseDisabled} aria-label={"Back to folder " + basename(backFolder)} onClick={onBack}>
               Back
             </button>
           )}

@@ -34,7 +34,7 @@ interface TypeOrigin {
 interface FolderVisit {
   id: number;
   path: string;
-  position: Position;
+  position: Position | null;
   typeOrigins: TypeOrigin[];
 }
 
@@ -476,13 +476,24 @@ export default function App() {
         setShowReceipt(false);
         setTypes(null);
         setTypeOrigins([]);
-        if (mode !== "refresh") setBackTrail([]);
-        if (mode === "refresh" && view && view.folder !== view.root) {
+        if (mode === "refresh" && view) {
+          const refreshed = view.folder;
+          const prefix = (folder: string) => folder === "/" ? folder : folder + "/";
+          const affected = (folder: string) => folder === refreshed ||
+            folder.startsWith(prefix(refreshed)) ||
+            refreshed.startsWith(prefix(folder));
           for (const folder of history.current.keys()) {
-            if (folder === view.folder || folder.startsWith(view.folder + "/"))
-              history.current.delete(folder);
+            if (affected(folder)) history.current.delete(folder);
           }
-        } else history.current.clear();
+          setBackTrail((trail) => trail.map((visit) => ({
+            ...visit,
+            position: affected(visit.path) ? null : visit.position,
+            typeOrigins: [],
+          })));
+        } else {
+          setBackTrail([]);
+          history.current.clear();
+        }
         setPickedRows(
           mode === "retry" ? pickedRows.filter((row) => row.path !== path) : [],
         );
