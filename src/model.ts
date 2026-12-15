@@ -43,6 +43,7 @@ export interface View {
   omitted: string[];
   selectedBytes?: number;
   refreshListingChanged?: boolean;
+  typeFocusValid?: boolean;
   volume?: VolumeStats | null;
   scanSummary?: {
     examined: number;

@@ -12,6 +12,7 @@ interface Args {
   typeItem?: string | null;
   request?: number;
   session?: number;
+  restoreTypeItem?: string | null;
 }
 const calls: { cmd: string; args: Args }[] = [];
 let session = 0,
@@ -27,6 +28,9 @@ let removeOnRefresh = false;
 let removedItem = false;
 let collisionFixture = false;
 let startupFixture = false;
+let startupManyTypes = false;
+let changeListingOnRefresh = false;
+let startupExtra = false;
 let rejectValidation = false;
 const typePaths = Array.from({ length: 32 }, (_, i) =>
   "/Fixture/Albums/Track-" + String(i).padStart(2, "0") + ".txt",
@@ -85,7 +89,9 @@ function nestedSnapshot(): View {
 }
 function snapshot(): View {
   if (startupFixture) {
-    const paths = current === "/" ? ["/Fixture"] : removedItem ? [] : [firstItem];
+    const paths = current === "/" ? ["/Fixture"]
+      : [...(removedItem ? [] : [firstItem]), ...(startupExtra ? ["/Fixture/Albums/Other.txt"] : [])];
+    const startupItems = startupManyTypes ? [...nestedPaths, firstItem] : [firstItem];
     const rows: Row[] = paths.map((path) => ({
       path, name: path.split("/").pop()!, bytes: 8192,
       category: path === "/Fixture" ? "Folder" : "File",
@@ -96,7 +102,8 @@ function snapshot(): View {
       session: ++session, root, folder: current, app: null, bundlePresent: false,
       library: null, rows, skipped: 0, links: 0, omitted: [], note: "",
       fileTypes: current === "/" || !removedItem
-        ? [{ label: "txt", bytes: 8192, count: 1, items: [{ path: firstItem, bytes: 8192 }] }]
+        ? [{ label: "txt", bytes: 8192 * startupItems.length, count: startupItems.length,
+            items: startupItems.map((path) => ({ path, bytes: 8192 })) }]
         : [],
     };
   }
@@ -147,10 +154,14 @@ mockIPC(
         else if (args.mode === "folder") current = root = "/Fixture";
         else if (args.mode !== "refresh")
           throw Error("Unexpected scan: " + args.mode);
-        const changed = args.mode === "refresh" && removeOnRefresh;
-        if (changed) {
+        const changed = args.mode === "refresh" && (removeOnRefresh || changeListingOnRefresh);
+        if (args.mode === "refresh" && removeOnRefresh) {
           removedItem = true;
           removeOnRefresh = false;
+        }
+        if (args.mode === "refresh" && changeListingOnRefresh) {
+          startupExtra = true;
+          changeListingOnRefresh = false;
         }
         return { ...snapshot(), ...(args.mode === "refresh" ? { refreshListingChanged: changed } : {}) };
       case "prepare_folder":
@@ -165,7 +176,9 @@ mockIPC(
         return "ready";
       case "activate_folder":
         current = args.path!;
-        return snapshot();
+        return { ...snapshot(), ...(args.restoreTypeItem
+          ? { typeFocusValid: args.restoreTypeItem !== firstItem || !removedItem }
+          : {}) };
       case "validate_type_item":
         if (rejectValidation) {
           rejectValidation = false;
@@ -797,6 +810,38 @@ async function run() {
       !button("Back to File Types"),
     "Pinned startup Back restored a deleted File Types item",
   );
+
+  // A changed listing must still restore an item whose identity remains valid.
+  removedItem = false;
+  startupExtra = false;
+  startupManyTypes = true;
+  if (!button("Scan Mac")) await click("Sidebar");
+  await click("Scan Mac");
+  await at("Storage overview");
+  await click("File Types");
+  (await until(() => document.getElementById("file-type-txt"), "Startup category missing")).click();
+  await click("Next");
+  (await typeButton(firstItem)).click();
+  await at("Albums");
+  changeListingOnRefresh = true;
+  await click("Scan Coverage");
+  await click("Scan again");
+  await until(() => startupExtra, "Changed startup listing was not returned");
+  await until(() => !!button("File Types"), "Startup refresh did not finish");
+  await backTo("/");
+  await at("Storage overview");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === firstItem,
+    "Valid startup type item did not regain focus",
+  );
+  assert(
+    document.getElementById("file-types-heading")?.textContent === "txt" &&
+      document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2"),
+    "Changed listing discarded a valid type category or page",
+  );
+  const activation = activations().slice(-1)[0];
+  assert(activation.args.restoreTypeItem === firstItem,
+    "Back did not request identity validation for the focused type item");
 }
 const output = document.querySelector("output")!;
 run()

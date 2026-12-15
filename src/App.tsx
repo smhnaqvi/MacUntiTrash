@@ -352,23 +352,7 @@ export default function App() {
   }
 
   function backToTypes() {
-    if (!view || !typeOrigin || inFlight.current) return;
-    if (view.folder !== typeOrigin.folder) {
-      void browse({ path: typeOrigin.folder, backToTypes: typeOrigin });
-      return;
-    }
-    cancelFolder();
-    setReloadFolder(null);
-    const position = typeOrigin.position;
-    applyPosition(position);
-    setTypeOrigins((origins) => origins.slice(0, -1));
-    setBackTrail((trail) => rewindFolderTrail(trail, typeOrigin));
-    requestAnimationFrame(() => {
-      if (main.current) main.current.scrollTop = position.scrollTop;
-      main.current?.querySelector<HTMLElement>(
-        '[data-type-item="' + CSS.escape(position.focusPath ?? "") + '"]',
-      )?.focus({ preventScroll: true });
-    });
+    if (typeOrigin) void browse({ path: typeOrigin.folder, backToTypes: typeOrigin });
   }
 
   async function browse(intent: FolderIntent, reload = false) {
@@ -383,6 +367,26 @@ export default function App() {
     const current = capturePosition(path, typeItem);
     const args = { path, typeItem: typeItem ?? null, session: view.session, request: id };
     try {
+      if (intent.backToTypes && path === view.folder) {
+        const origin = intent.backToTypes;
+        const item = origin.position.types ? origin.position.focusPath : null;
+        const valid = !item || await invoke("validate_type_item", {
+          session: view.session, typeItem: item, focusOnly: true,
+        }).then(() => true, () => false);
+        if (folderRequest.current !== id) return;
+        applyPosition(valid ? origin.position : null);
+        setTypeOrigins((origins) => origins.slice(0, -1));
+        setBackTrail((trail) => rewindFolderTrail(trail, origin));
+        requestAnimationFrame(() => {
+          if (main.current) main.current.scrollTop = valid ? origin.position.scrollTop : 0;
+          const itemButton = valid && item
+            ? main.current?.querySelector<HTMLElement>('[data-type-item="' + CSS.escape(item) + '"]')
+            : null;
+          (itemButton ?? document.getElementById(valid ? "file-types-heading" : "result-heading"))
+            ?.focus({ preventScroll: true });
+        });
+        return;
+      }
       if (typeItem && path === view.folder) {
         await invoke("validate_type_item", { session: view.session, typeItem });
         if (folderRequest.current !== id) return;
@@ -399,32 +403,40 @@ export default function App() {
         setReloadFolder(intent);
         return;
       }
+      const saved = intent.backToTypes
+        ? intent.backToTypes.position
+        : intent.back
+          ? intent.back.position
+          : history.current.get(path) ?? null;
+      const restoreTypeItem = !typeItem && saved?.types ? saved.focusPath : null;
       // Activation switches the native session. Serialize this short commit with file actions.
       inFlight.current = true;
       setPhase("Opening folder");
       const next = await invoke<View>("activate_folder", {
         ...args,
         preserve: [...picked],
+        restoreTypeItem,
       });
       history.current.set(view.folder, current);
-      let saved = history.current.get(next.folder) ?? null;
+      let restored = next.typeFocusValid === false ? null : saved;
       if (typeItem) {
         setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current, previousVisitId: backVisit?.id }]);
-        saved = showTypeItem(next, typeItem);
+        restored = showTypeItem(next, typeItem);
       } else if (intent.backToTypes) {
-        saved = intent.backToTypes.position;
         setTypeOrigins((origins) => origins.slice(0, -1));
       } else if (intent.back) {
-        saved = intent.back.position;
-        setTypeOrigins(intent.back.typeOrigins);
+        const previousOrigins = intent.back.typeOrigins;
+        setTypeOrigins(next.typeFocusValid === false
+          ? previousOrigins.filter((origin) => origin.position.focusPath !== restoreTypeItem)
+          : previousOrigins);
       }
       setBackTrail((trail) => {
         if (intent.backToTypes) return rewindFolderTrail(trail, intent.backToTypes);
         if (intent.back) return trail.slice(0, -1);
         return [...trail.slice(-63), { id, path: view.folder, position: current, typeOrigins }];
       });
-      restore.current = saved;
-      applyPosition(saved);
+      restore.current = restored;
+      applyPosition(restored);
       setView(next);
     } catch (error) {
       if (folderRequest.current === id) setMessage(String(error));
@@ -481,17 +493,14 @@ export default function App() {
             folder === path || path.startsWith(folder === "/" ? folder : folder + "/");
           const affected = (folder: string) => within(refreshed, folder) ||
             (next.refreshListingChanged === true && folder !== "/" && within(folder, refreshed));
-          const validPosition = (folder: string, position: Position | null) =>
-            !affected(folder) && !(next.refreshListingChanged &&
-              position?.types && position.focusPath && within(refreshed, position.focusPath));
-          const validOrigin = ({ folder, position }: TypeOrigin) => validPosition(folder, position);
-          for (const [folder, position] of history.current) {
-            if (!validPosition(folder, position)) history.current.delete(folder);
+          const validOrigin = ({ folder }: TypeOrigin) => !affected(folder);
+          for (const folder of history.current.keys()) {
+            if (affected(folder)) history.current.delete(folder);
           }
           setTypeOrigins((origins) => origins.filter(validOrigin));
           setBackTrail((trail) => trail.map((visit) => ({
             ...visit,
-            position: validPosition(visit.path, visit.position) ? visit.position : null,
+            position: affected(visit.path) ? null : visit.position,
             typeOrigins: visit.typeOrigins.filter(validOrigin),
           })));
         } else {

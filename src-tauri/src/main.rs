@@ -310,11 +310,17 @@ fn validate_type_item(
     state: tauri::State<'_, State>,
     session: u64,
     type_item: PathBuf,
+    focus_only: Option<bool>,
 ) -> Result<(), String> {
     let mut slot = state.lock()?;
     let current = checked(&mut slot, session)?;
-    current.check_type_destination(&current.folder, &type_item)?;
-    if !current.has_current_type_row(&type_item) {
+    let valid = if focus_only.unwrap_or_default() {
+        current.known_type_item(&type_item)
+    } else {
+        current.check_type_destination(&current.folder, &type_item)?;
+        current.has_current_type_row(&type_item)
+    };
+    if !valid {
         return Err("Item changed. Scan again to review its folder.".into());
     }
     Ok(())
@@ -380,6 +386,7 @@ async fn activate_folder(
     request: u64,
     preserve: Vec<PathBuf>,
     type_item: Option<PathBuf>,
+    restore_type_item: Option<PathBuf>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
@@ -394,7 +401,13 @@ async fn activate_folder(
         slot.0 += 1;
         let session = slot.0;
         navigation_trace("activate", request, 0, 0, 0);
-        Ok(output_with_volume(slot.1.as_mut().unwrap(), session))
+        let current = slot.1.as_mut().unwrap();
+        let type_focus_valid = restore_type_item.as_deref().map(|item| current.known_type_item(item));
+        let mut output = output_with_volume(current, session);
+        if let Some(valid) = type_focus_valid {
+            output["typeFocusValid"] = json!(valid);
+        }
+        Ok(output)
     })
     .await
     .map_err(|e| e.to_string())?
