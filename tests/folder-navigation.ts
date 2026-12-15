@@ -8,6 +8,9 @@ interface Args {
   path?: string;
   preserve?: string[];
   paths?: string[];
+  reload?: boolean;
+  typeItem?: string | null;
+  request?: number;
 }
 const calls: { cmd: string; args: Args }[] = [];
 let session = 0,
@@ -15,9 +18,15 @@ let session = 0,
   current = "/";
 let releaseLoad: (() => void) | undefined;
 let holdNext = false;
+let unavailablePath: string | null = null;
+let typeFixture = false;
+const typePaths = Array.from({ length: 32 }, (_, i) =>
+  "/Fixture/Albums/Track-" + String(i).padStart(2, "0") + ".txt",
+);
 function snapshot(): View {
-  const names =
-    current === root ? ["Albums", "Exports"] : ["Notes.txt", "Draft.txt"];
+  const names = typeFixture && current === "/Fixture/Albums"
+    ? typePaths.map((path) => path.split("/").pop()!)
+    : current === root ? ["Albums", "Exports"] : ["Notes.txt", "Draft.txt"];
   const rows: Row[] = names.map((name, i) => ({
     path: (current === "/" ? "" : current) + "/" + name,
     name,
@@ -38,6 +47,10 @@ function snapshot(): View {
     bundlePresent: false,
     library: null,
     rows,
+    fileTypes: typeFixture && current === root
+      ? [{ label: "txt", bytes: 8192 * typePaths.length, count: typePaths.length,
+          items: typePaths.map((path) => ({ path, bytes: 8192 })) }]
+      : null,
     skipped: current === root ? 1 : 0,
     links: current === root ? 1 : 0,
     omitted: [],
@@ -65,11 +78,15 @@ mockIPC(
             releaseLoad = resolve;
           });
         }
-        return;
+        if (args.path === unavailablePath && !args.reload) return "reloadRequired";
+        if (args.path === unavailablePath && args.reload) unavailablePath = null;
+        return "ready";
       case "activate_folder":
         current = args.path!;
         return snapshot();
       case "stop_scan":
+        return;
+      case "reveal_in_finder":
         return;
       case "selection_bytes":
         return args.paths!.length * 8192;
@@ -276,6 +293,89 @@ async function run() {
     scans().join() === "mac,refresh,folder,refresh",
     "Unexpected full scan",
   );
+
+  await back("Fixture");
+  await at("Fixture");
+  unavailablePath = "/Fixture/Albums";
+  const before = { scans: scans().length, activations: activations().length };
+  await open(unavailablePath);
+  const scanFolder = await until(() => button("Scan Folder"), "Reload prompt missing");
+  assert(document.activeElement === scanFolder, "Reload prompt focus missing");
+  assert(
+    scans().length === before.scans && activations().length === before.activations,
+    "Evicted folder scanned or activated automatically",
+  );
+  await click("Cancel");
+  await until(() => !button("Scan Folder"), "Reload prompt did not dismiss");
+  assert(
+    heading() === "Fixture" && document.activeElement?.id === "result-heading",
+    "Cancel changed folder or lost focus",
+  );
+  assert(
+    scans().length === before.scans && activations().length === before.activations,
+    "Cancel scanned or activated",
+  );
+  await open(unavailablePath!);
+  await click("Scan Folder");
+  await at("Albums");
+  const prepares = calls.filter((c) => c.cmd === "prepare_folder").slice(-3);
+  assert(
+    prepares.map((c) => c.args.reload).join() === "false,false,true" &&
+      prepares.every((c) => c.args.path === "/Fixture/Albums"),
+    "Explicit reload was not requested",
+  );
+  assert(
+    scans().length === before.scans && activations().length === before.activations + 1,
+    "Explicit reload used an unexpected scan or activation",
+  );
+
+  typeFixture = true;
+  await back("Fixture");
+  await at("Fixture");
+  await click("File Types");
+  (await until(
+    () => document.getElementById("file-type-txt"),
+    "File type category missing",
+  )).click();
+  await click("Next");
+  const item = typePaths[30];
+  const typeOpen = await until(
+    () => document.querySelector<HTMLButtonElement>('[data-type-item="' + item + '"]'),
+    "Second file type page missing",
+  );
+  const scanCount = scans().length;
+  (
+    await until(
+      () => document.querySelector<HTMLButtonElement>('[aria-label="Show ' + item + ' in Finder"]'),
+      "Finder action missing",
+    )
+  ).click();
+  await until(
+    () => calls.some((c) => c.cmd === "reveal_in_finder" && c.args.path === item),
+    "Finder action missing IPC",
+  );
+  assert(scans().length === scanCount, "Reveal invoked a scan");
+  await until(() => !typeOpen.disabled, "Finder action did not finish");
+  typeOpen.click();
+  await at("Albums");
+  const typePrepare = calls.filter((c) => c.cmd === "prepare_folder").slice(-1)[0];
+  assert(
+    typePrepare?.args.typeItem === item &&
+      activations().slice(-1)[0]?.args.typeItem === item,
+    "File type item context was not passed to navigation",
+  );
+  await click("Back to File Types");
+  await at("Fixture");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === item,
+    "File type focus was not restored",
+  );
+  assert(
+    document.getElementById("file-types-heading")?.textContent === "txt" &&
+      document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2"),
+    "File type category or page was not restored",
+  );
+  assert(scans().length === scanCount, "File type navigation invoked a scan");
 }
 const output = document.querySelector("output")!;
 run()

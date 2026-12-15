@@ -1,5 +1,5 @@
 use crate::engine::View;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -9,10 +9,26 @@ use std::sync::{
 const MAX_RECENT: usize = 12;
 // Count entries and their hard-link/omission records. The root is pinned separately.
 const MAX_UNITS: usize = 40_000;
+// Once full, require confirmation for every miss until the next scan scope.
+const MAX_EVICTED: usize = 4096;
+
+pub enum Preparation {
+    Cached,
+    Load(Arc<AtomicBool>),
+    ReloadRequired,
+}
+
+fn check_destination(current: &View, path: &Path, type_item: Option<&Path>) -> Result<(), String> {
+    match type_item {
+        Some(item) => current.check_type_destination(path, item),
+        None => current.check_destination(path),
+    }
+}
 
 struct Pending {
     id: u64,
     path: PathBuf,
+    type_item: Option<PathBuf>,
     cancel: Arc<AtomicBool>,
     loaded: Option<View>,
 }
@@ -21,6 +37,7 @@ struct Pending {
 pub struct Navigation {
     root: Option<View>,
     recent: VecDeque<(usize, View)>,
+    evicted: HashSet<PathBuf>,
     pending: Option<Pending>,
     latest: u64,
 }
@@ -30,6 +47,7 @@ impl Navigation {
         self.cancel();
         self.latest = 0;
         self.recent.clear();
+        self.evicted.clear();
         self.root = None;
     }
 
@@ -69,13 +87,15 @@ impl Navigation {
         current: &View,
         path: &Path,
         id: u64,
-    ) -> Result<Option<Arc<AtomicBool>>, String> {
+        reload: bool,
+        type_item: Option<&Path>,
+    ) -> Result<Preparation, String> {
         if id <= self.latest {
             return Err("Folder request superseded.".into());
         }
         self.latest = id;
         self.cancel();
-        current.check_destination(path)?;
+        check_destination(current, path, type_item)?;
         let cached = self
             .root
             .iter()
@@ -84,14 +104,23 @@ impl Navigation {
         if !cached && path == Path::new("/") {
             return Err("The startup overview is unavailable. Run Scan Mac again.".into());
         }
+        let evicted = self.evicted.len() >= MAX_EVICTED || self.evicted.contains(path);
+        if !cached && !reload && evicted {
+            return Ok(Preparation::ReloadRequired);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.pending = Some(Pending {
             id,
             path: path.into(),
+            type_item: type_item.map(Path::to_owned),
             cancel: cancel.clone(),
             loaded: None,
         });
-        Ok((!cached).then_some(cancel))
+        Ok(if cached {
+            Preparation::Cached
+        } else {
+            Preparation::Load(cancel)
+        })
     }
 
     pub fn finish_load(&mut self, id: u64, view: View) -> Result<(), String> {
@@ -110,13 +139,12 @@ impl Navigation {
         path: &Path,
         id: u64,
         picks: &[PathBuf],
+        type_item: Option<&Path>,
     ) -> Result<(), String> {
-        current.check_destination(path)?;
-        if !self
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.id == id && p.path == path)
-        {
+        check_destination(current, path, type_item)?;
+        if !self.pending.as_ref().is_some_and(|p| {
+            p.id == id && p.path == path && p.type_item.as_deref() == type_item
+        }) {
             return Err("Folder request superseded.".into());
         }
         // Validate the picks before taking the cached view, including on an error path.
@@ -151,9 +179,16 @@ impl Navigation {
                 && (self.recent.len() > MAX_RECENT
                     || self.recent.iter().map(|(n, _)| n).sum::<usize>() > MAX_UNITS)
             {
-                self.recent.pop_back();
+                if let Some((_, view)) = self.recent.pop_back() {
+                    if self.evicted.len() < MAX_EVICTED {
+                        self.evicted.insert(view.folder);
+                    }
+                }
             }
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { enter, useMotion } from "./motion";
 
 export default function Sheet({
   title,
@@ -54,6 +55,9 @@ export default function Sheet({
         previous.focus({ preventScroll: true });
     };
   }, [nativeModal, returnFocus]);
+  useMotion(dialog, [], (node) => {
+    enter(node, { y: 8 });
+  });
   return createPortal(
     <div
       className={nativeModal ? undefined : "sheet-backdrop"}

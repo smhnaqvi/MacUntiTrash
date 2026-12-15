@@ -1,4 +1,5 @@
 use super::*;
+use crate::navigation::Preparation;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
 
@@ -422,13 +423,16 @@ fn visit(
     id: u64,
     picks: &[PathBuf],
 ) -> bool {
-    let load = navigation.begin(current, target, id).unwrap();
-    let walked = load.is_some();
-    if let Some(cancel) = load {
-        let next = View::browse(&current.root, target, &cancel).unwrap();
-        navigation.finish_load(id, next).unwrap();
-    }
-    navigation.activate(current, target, id, picks).unwrap();
+    let walked = match navigation.begin(current, target, id, false, None).unwrap() {
+        Preparation::Cached => false,
+        Preparation::Load(cancel) => {
+            let next = View::browse(&current.root, target, &cancel).unwrap();
+            navigation.finish_load(id, next).unwrap();
+            true
+        }
+        Preparation::ReloadRequired => panic!("unexpected eviction"),
+    };
+    navigation.activate(current, target, id, picks, None).unwrap();
     walked
 }
 
@@ -477,16 +481,21 @@ fn superseded_or_invalidated_preparations_cannot_switch_the_active_view() {
     fs::create_dir(&b).unwrap();
     let mut current = View::browse(&root, &root, &ACTIVE).unwrap();
     let mut nav = crate::navigation::Navigation::default();
-    let first = nav.begin(&current, &a, 1).unwrap().unwrap();
+    let Preparation::Load(first) = nav.begin(&current, &a, 1, false, None).unwrap() else {
+        panic!("expected first load");
+    };
     let late = View::browse(&root, &a, &first).unwrap();
     assert!(visit(&mut nav, &mut current, &b, 2, &[]));
     assert!(first.load(Ordering::Relaxed));
     assert!(nav.finish_load(1, late).is_err());
-    assert!(nav.activate(&mut current, &a, 1, &[]).is_err());
+    assert!(nav.activate(&mut current, &a, 1, &[], None).is_err());
     assert_eq!(current.folder, b);
     assert!(!visit(&mut nav, &mut current, &root, 3, &[]));
-    assert!(nav.begin(&current, &a, 2).is_err());
-    assert!(nav.begin(&current, &a, 4).unwrap().is_some());
+    assert!(nav.begin(&current, &a, 2, false, None).is_err());
+    assert!(matches!(
+        nav.begin(&current, &a, 4, false, None).unwrap(),
+        Preparation::Load(_)
+    ));
     let late = View::browse(&root, &a, &ACTIVE).unwrap();
     nav.invalidate();
     assert!(nav.finish_load(4, late).is_err());
@@ -554,4 +563,92 @@ fn cache_invalidation_after_a_transfer_does_not_restore_the_removed_item() {
         .unwrap();
     assert!(visit(&mut nav, &mut current, &child, 3, &[]));
     assert!(!current.known(&moved));
+}
+
+#[test]
+fn file_types_cover_nested_files_and_keep_packages_and_links_single() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("File Types");
+    let footage = root.join("A/Footage");
+    let other = root.join("B");
+    let library = other.join("Family.photoslibrary");
+    fs::create_dir_all(&footage).unwrap();
+    fs::create_dir_all(library.join("Originals")).unwrap();
+    let movie = footage.join("رودخانه.MOV");
+    let clip = other.join("clip.mp4");
+    let original = library.join("Originals/photo.jpg");
+    for (path, len) in [(&movie, 32_768), (&clip, 65_536), (&original, 16_384)] {
+        fs::write(path, vec![7; len]).unwrap();
+    }
+    fs::hard_link(&movie, other.join("same-inode.zip")).unwrap();
+    symlink(&movie, other.join("link.mov")).unwrap();
+    let view = View::browse(&root, &root, &ACTIVE).unwrap();
+    let output = view.output(1);
+    let groups = output["fileTypes"].as_array().unwrap();
+    let bytes = |path| fs::metadata(path).unwrap().blocks() * 512;
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["label"], "Videos");
+    assert_eq!(groups[0]["count"], 2);
+    assert_eq!(groups[0]["bytes"], bytes(&clip) + bytes(&movie));
+    assert_eq!(groups[0]["items"][0]["path"], json!(clip));
+    assert_eq!(groups[1]["label"], "Packages");
+    assert_eq!(groups[1]["count"], 1);
+    assert_eq!(groups[1]["bytes"], bytes(&original));
+    assert_eq!(groups[1]["items"][0]["path"], json!(library));
+    assert!(!view.known_type_item(&original));
+    assert!(!view.known_type_item(&other.join("same-inode.zip")));
+    assert!(!view.known_type_item(&other.join("link.mov")));
+    assert!(view.selection(std::slice::from_ref(&movie)).is_err());
+
+    view.check_type_destination(&footage, &movie).unwrap();
+    let mut parent = View::browse(&root, &footage, &ACTIVE).unwrap();
+    assert_eq!(parent.folder, footage);
+    assert!(parent.entries[&movie].selectable);
+    let renamed = footage.join("moved.mov");
+    let receipt = parent
+        .transfer(vec![movie.clone()], |path| {
+            fs::rename(path, &renamed).map_err(|error| error.to_string())
+        })
+        .unwrap();
+    assert_eq!(receipt["count"], 1);
+    assert!(parent.output(2)["fileTypes"].is_null());
+    fs::write(&movie, b"replacement").unwrap();
+    assert!(!view.known_type_item(&movie));
+    assert!(view
+        .check_type_destination(&footage, &movie)
+        .is_err());
+}
+
+#[test]
+fn file_types_bound_the_list_without_truncating_the_totals() {
+    let mut index = FileIndex::default();
+    for number in 1..=300 {
+        index.record_file(
+            Path::new(&format!("/library/{number}.pdf")),
+            number,
+            (1, number),
+        );
+    }
+    let category = index.finish()[0].output();
+    let items = category["items"].as_array().unwrap();
+    assert_eq!(items.len(), 250);
+    assert_eq!(items.first().unwrap()["bytes"], 300);
+    assert_eq!(items.last().unwrap()["bytes"], 51);
+    assert_eq!(category["count"], 300);
+    assert_eq!(category["bytes"], 45_150);
+}
+
+#[test]
+fn finder_location_is_limited_to_the_current_folder_identity() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("Location");
+    let child = root.join("Current folder");
+    fs::create_dir_all(&child).unwrap();
+    let view = View::browse(&root, &child, &ACTIVE).unwrap();
+    assert!(view.current_location(&child));
+    assert!(!view.current_location(&root));
+
+    fs::rename(&child, root.join("Original folder")).unwrap();
+    fs::create_dir(&child).unwrap();
+    assert!(!view.current_location(&child));
 }

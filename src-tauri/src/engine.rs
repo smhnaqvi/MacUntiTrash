@@ -1,3 +1,5 @@
+mod file_types;
+use file_types::{Category, FileIndex};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::CString;
@@ -123,7 +125,7 @@ pub enum Visit<'a> {
 }
 
 fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
-    measure_in_scope(path, cancel, None, &mut |_| {})
+    measure_in_scope(path, cancel, None, &mut |_| {}, None)
 }
 
 fn measure_in_scope(
@@ -131,11 +133,13 @@ fn measure_in_scope(
     cancel: &AtomicBool,
     startup: Option<&StartupDisk>,
     report: &mut dyn FnMut(Visit<'_>),
+    mut types: Option<(&mut FileIndex, bool)>,
 ) -> Result<Measure, String> {
     let mut result = Measure::default();
     let mut digest = DefaultHasher::new();
     let dev = local(path)?.dev();
     let mut pending = vec![path.to_owned()];
+    let mut active_package: Option<(PathBuf, Key, u64)> = None;
     while let Some(entry) = pending.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Err("Scan stopped.".into());
@@ -143,6 +147,16 @@ fn measure_in_scope(
         // The outer listing already counted the top-level entry.
         if entry != path {
             report(Visit::Entry(entry.parent().unwrap_or(path)));
+        }
+        if active_package
+            .as_ref()
+            .is_some_and(|(path, _, _)| !entry.starts_with(path))
+        {
+            if let (Some((index, _)), Some((path, identity, bytes))) =
+                (types.as_mut(), active_package.take())
+            {
+                index.record_package(&path, bytes, identity);
+            }
         }
         let Ok(m) = fs::symlink_metadata(&entry) else {
             report(Visit::Skipped);
@@ -188,6 +202,17 @@ fn measure_in_scope(
             result.unexpected_build_member = true;
         }
         if m.is_dir() {
+            if let Some((_, top_is_package)) = &types {
+                if active_package.is_none()
+                    && (if entry == path {
+                        *top_is_package
+                    } else {
+                        package(&entry)
+                    })
+                {
+                    active_package = Some((entry.clone(), key(&m), 0));
+                }
+            }
             let Ok(entries) = fs::read_dir(&entry) else {
                 report(Visit::Skipped);
                 record_skip(&mut result.skipped, &mut result.omitted, &entry);
@@ -212,6 +237,15 @@ fn measure_in_scope(
             pending[start..].sort_unstable();
         } else if m.is_file() {
             let bytes = m.blocks().saturating_mul(512);
+            if let Some((index, _)) = &mut types {
+                if index.count_file(&m) {
+                    if let Some((_, _, package_bytes)) = &mut active_package {
+                        *package_bytes += bytes;
+                    } else {
+                        index.record_file(&entry, bytes, key(&m));
+                    }
+                }
+            }
             if m.nlink() == 1 || result.shared.insert(key(&m), bytes).is_none() {
                 result.bytes += bytes;
                 if startup.is_some() {
@@ -222,6 +256,9 @@ fn measure_in_scope(
                 }
             }
         }
+    }
+    if let (Some((index, _)), Some((path, identity, bytes))) = (types, active_package) {
+        index.record_package(&path, bytes, identity);
     }
     result.fingerprint = digest.finish();
     Ok(result)
@@ -283,6 +320,7 @@ pub struct View {
     pub note: String,
     pub volume_snapshot: Option<Value>,
     pub startup_scan: Option<Value>,
+    file_types: Option<Vec<Category>>,
 }
 fn protected(path: &Path) -> bool {
     [
@@ -387,6 +425,7 @@ impl View {
             note: String::new(),
             volume_snapshot: None,
             startup_scan: None,
+            file_types: None,
         })
     }
     fn add(
@@ -396,7 +435,7 @@ impl View {
         cancel: &AtomicBool,
         allowed: bool,
     ) -> Result<(), String> {
-        self.add_in_scope(path, kind, cancel, allowed, None, &mut |_| {})
+        self.add_in_scope(path, kind, cancel, allowed, None, &mut |_| {}, None)
     }
 
     fn add_in_scope(
@@ -407,9 +446,16 @@ impl View {
         allowed: bool,
         startup: Option<&StartupDisk>,
         report: &mut dyn FnMut(Visit<'_>),
+        index: Option<&mut FileIndex>,
     ) -> Result<(), String> {
         let m = local(&path)?;
-        let size = measure_in_scope(&path, cancel, startup, report)?;
+        let size = measure_in_scope(
+            &path,
+            cancel,
+            startup,
+            report,
+            index.map(|index| (index, kind == Kind::Package)),
+        )?;
         self.skipped += size.skipped;
         self.omitted
             .extend(size.omitted.iter().take(24 - self.omitted.len()).cloned());
@@ -460,24 +506,22 @@ impl View {
         let protected =
             protected(folder) || folder.components().any(|c| c.as_os_str() == "Library");
         let items = fs::read_dir(folder).map_err(|e| e.to_string())?;
-        // Freeze just the startup directory listing. Each queued slot, including a
-        // listing error, is handled once by the existing walk.
-        let (items, total): (Box<dyn Iterator<Item = _>>, Option<usize>) =
-            if startup.is_some() && folder == root {
-                let mut queue = Vec::new();
-                for item in items {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err("Scan stopped.".into());
-                    }
-                    queue.push(item);
-                }
-                let total = queue.len();
-                (Box::new(queue.into_iter()), Some(total))
-            } else {
-                report(Visit::Folder(folder));
-                (Box::new(items), None)
-            };
-        for (handled, item) in items.enumerate() {
+        let startup_root = startup.is_some() && folder == root;
+        if !startup_root {
+            report(Visit::Folder(folder));
+        }
+        let mut items_in_order = Vec::new();
+        for item in items {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Scan stopped.".into());
+            }
+            items_in_order.push(item);
+        }
+        // Give hard-linked files consistent attribution across repeat scans.
+        items_in_order.sort_by_cached_key(|item| item.as_ref().ok().map(fs::DirEntry::file_name));
+        let total = startup_root.then_some(items_in_order.len());
+        let mut index = FileIndex::default();
+        for (handled, item) in items_in_order.into_iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
             }
@@ -542,6 +586,7 @@ impl View {
                     allowed,
                     startup.as_ref(),
                     report,
+                    Some(&mut index),
                 )
                 .is_err()
             {
@@ -559,6 +604,7 @@ impl View {
                 total,
             });
         }
+        view.file_types = Some(index.finish());
         Ok(view)
     }
     #[cfg(test)]
@@ -588,7 +634,7 @@ impl View {
         });
         if !child
             && !(path == self.folder
-                || self.folder.parent() == Some(path) && path.starts_with(&self.root))
+                || self.folder.starts_with(path) && path.starts_with(&self.root))
         {
             return Err("Choose a displayed folder.".into());
         }
@@ -616,7 +662,25 @@ impl View {
         self.entries
             .values()
             .map(|e| 1 + e.size.shared.len() + e.size.omitted.len())
-            .sum()
+            .sum::<usize>()
+            + self.file_types.iter().flatten().map(Category::detail_count).sum::<usize>()
+    }
+    pub fn check_type_destination(&self, folder: &Path, item: &Path) -> Result<(), String> {
+        if self.app_id.is_some()
+            || !self.current_folder_identity()
+            || key(&local(&self.root)?) != self.root_id
+            || !self.known_type_item(item)
+        {
+            return Err("Item changed. Scan again to review its folder.".into());
+        }
+        if item.parent() != Some(folder)
+            || !folder.starts_with(&self.folder)
+            || within_package(folder)
+            || !local(folder)?.is_dir()
+        {
+            return Err("Choose a displayed item's folder.".into());
+        }
+        Ok(())
     }
     pub fn application(
         app: &Path,
@@ -716,10 +780,26 @@ impl View {
                 "browse":matches!(e.kind,Kind::Folder|Kind::Build),"selectable":e.selectable,"partial":e.size.skipped,"skippedLinks":e.size.links,
                 "sensitive":matches!(e.kind,Kind::Data|Kind::Container|Kind::File|Kind::Preferences)})
         }).collect();
-        json!({"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":rows,"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note})
+        let file_types = self
+            .file_types
+            .as_ref()
+            .map(|categories| categories.iter().map(Category::output).collect::<Vec<_>>());
+        json!({"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":rows,"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note,"fileTypes":file_types})
     }
     pub fn known(&self, path: &Path) -> bool {
         self.entries.contains_key(path)
+    }
+    pub fn current_location(&self, path: &Path) -> bool {
+        path == self.folder
+            && (self.app_id.is_none() || self.bundle_present())
+            && local(path).is_ok_and(|metadata| key(&metadata) == self.folder_id)
+    }
+    pub fn known_type_item(&self, path: &Path) -> bool {
+        self.file_types.as_ref().is_some_and(|categories| {
+            categories
+                .iter()
+                .any(|category| category.contains_current(path))
+        })
     }
     pub fn keep_picks(&mut self, old: &Self, paths: &[PathBuf]) -> Result<(), String> {
         if self.root != old.root
@@ -853,6 +933,9 @@ impl View {
             self.entries.remove(p);
         }
         self.retained.clear();
+        if !moved.is_empty() {
+            self.file_types = None;
+        }
         if rebuild {
             // Moving a pick from another level can change a visible aggregate or remove this folder.
             let folder = if local(&self.folder).is_ok_and(|m| key(&m) == self.folder_id) {

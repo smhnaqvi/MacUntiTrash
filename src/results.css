@@ -83,3 +83,88 @@ button.row-target { min-height: 27px; justify-content: start; min-width: 0; flex
 }
 .overview-item { justify-content: flex-start; padding: 11px; border: 0; border-radius: 0; }
 .app-coverage { align-self: flex-start; }
+
+.result-view-switch { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 4px 12px; }
+.result-view-switch button[aria-pressed="true"] { border-color: var(--accent); background: var(--select); }
+.type-ledger .ledger-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.type-ledger .ledger-caption span, .type-path { color: var(--muted); }
+.type-ledger .item-text { display: grid; gap: 4px; min-width: 0; }
+.type-ledger > .result-control {
+  margin-bottom: 12px;
+}
+.results .type-note {
+  padding: 10px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.type-category, .type-file {
+  border-bottom: 1px solid var(--line);
+}
+.results .type-category-button {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(32px, 2fr) minmax(76px, auto) auto;
+  align-items: center;
+  gap: clamp(6px, 2vw, 18px);
+  width: 100%;
+  padding: 11px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink);
+  text-align: start;
+}
+.type-category-button:hover:enabled {
+  background: var(--select);
+}
+.type-meter {
+  height: 6px;
+  border-radius: 9px;
+  background: var(--line);
+}
+.type-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+.type-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: baseline;
+  padding: 10px 6px;
+}
+.item-text .type-path {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.type-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+@media (min-width: 860px) {
+  .type-file {
+    grid-template-columns: minmax(0, 1fr) 86px auto;
+  }
+  .type-actions {
+    grid-column: auto;
+  }
+}
+
+.results .location-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  width: fit-content;
+  text-align: start;
+}
+.location-target span { overflow-wrap: anywhere; }

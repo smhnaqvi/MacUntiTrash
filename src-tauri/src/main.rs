@@ -1,7 +1,7 @@
 mod engine;
 mod navigation;
 use engine::{View, Visit};
-use navigation::Navigation;
+use navigation::{Navigation, Preparation};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::ffi::CString;
@@ -141,6 +141,14 @@ impl ScanActivity {
     }
 }
 
+fn navigation_trace(event: &str, request: u64, walked: usize, entries: u64, directories: usize) {
+    if cfg!(debug_assertions) && std::env::var_os("SPACEGLANCE_NAV_TRACE").is_some() {
+        eprintln!(
+            "spaceglance_nav event={event} request={request} walks={walked} entries={entries} read_dirs={directories}"
+        );
+    }
+}
+
 #[tauri::command]
 async fn run_scan(
     app: AppHandle,
@@ -151,6 +159,8 @@ async fn run_scan(
     preserve: Option<Vec<PathBuf>>,
 ) -> Result<Option<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let trace_id = request.parse().unwrap_or_default();
+        navigation_trace("run_scan", trace_id, 0, 0, 0);
         let state = app.state::<State>();
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -203,8 +213,12 @@ async fn run_scan(
                 json!({"request": request, "volume": volume}),
             );
             let mut activity = ScanActivity::default();
+            let mut directories = 0;
             let mut last_update: Option<Instant> = None;
             let mut report = |visit: Visit<'_>| {
+                if matches!(visit, Visit::Folder(_)) {
+                    directories += 1;
+                }
                 let Some(folder) = activity.observe(visit) else { return };
                 let now = Instant::now();
                 if last_update
@@ -221,6 +235,8 @@ async fn run_scan(
                     );
                 }
             };
+            let folder_walk = matches!(mode.as_str(), "mac" | "folder")
+                || mode == "refresh" && checked(&mut slot, session)?.app_id.is_none();
             let mut view = match (mode.as_str(), selected) {
                 ("mac", None) => {
                     let root = Path::new("/");
@@ -254,6 +270,9 @@ async fn run_scan(
                 }
                 _ => return Err("Unknown scan mode.".into()),
             };
+            if folder_walk {
+                navigation_trace("scan_result", trace_id, 1, activity.examined, directories);
+            }
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
             }
@@ -290,27 +309,47 @@ async fn prepare_folder(
     session: u64,
     path: PathBuf,
     request: u64,
-) -> Result<(), String> {
+    reload: bool,
+    type_item: Option<PathBuf>,
+) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
         let (root, cancel) = {
             let mut slot = state.view.lock().unwrap();
             let current = checked(&mut slot, session)?;
-            let Some(cancel) = state
-                .navigation
-                .lock()
-                .unwrap()
-                .begin(current, &path, request)?
-            else {
-                return Ok(());
+            let cancel = match state.navigation.lock().unwrap().begin(
+                current, &path, request, reload, type_item.as_deref(),
+            )? {
+                Preparation::Cached => {
+                    navigation_trace("cache_hit", request, 0, 0, 0);
+                    return Ok("ready");
+                }
+                Preparation::ReloadRequired => {
+                    navigation_trace("reload_required", request, 0, 0, 0);
+                    return Ok("reloadRequired");
+                }
+                Preparation::Load(cancel) => cancel,
             };
             (current.root.clone(), cancel)
         };
-        let next = View::browse_with_progress(&root, &path, &cancel, &mut |_| {})?;
+        let trace = cfg!(debug_assertions) && std::env::var_os("SPACEGLANCE_NAV_TRACE").is_some();
+        let mut entries = 0;
+        let mut directories = 0;
+        let next = View::browse_with_progress(&root, &path, &cancel, &mut |event| {
+            if trace {
+                match event {
+                    Visit::Entry(_) => entries += 1,
+                    Visit::Folder(_) => directories += 1,
+                    _ => {}
+                }
+            }
+        });
+        navigation_trace("cache_miss", request, 1, entries, directories);
+        let next = next?;
         let mut slot = state.view.lock().unwrap();
         checked(&mut slot, session)?;
-        let result = state.navigation.lock().unwrap().finish_load(request, next);
-        result
+        state.navigation.lock().unwrap().finish_load(request, next)?;
+        Ok("ready")
     })
     .await
     .map_err(|e| e.to_string())?
@@ -323,6 +362,7 @@ async fn activate_folder(
     path: PathBuf,
     request: u64,
     preserve: Vec<PathBuf>,
+    type_item: Option<PathBuf>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
@@ -332,9 +372,11 @@ async fn activate_folder(
             &path,
             request,
             &preserve,
+            type_item.as_deref(),
         )?;
         slot.0 += 1;
         let session = slot.0;
+        navigation_trace("activate", request, 0, 0, 0);
         Ok(output_with_volume(slot.1.as_mut().unwrap(), session))
     })
     .await
@@ -358,12 +400,23 @@ async fn reveal_in_finder(
     session: u64,
     path: PathBuf,
 ) -> Result<(), String> {
-    if !checked(&mut *state.lock()?, session)?.known(&path) {
-        return Err("Choose a displayed item.".into());
+    {
+        let mut slot = state.view.lock().map_err(|e| e.to_string())?;
+        let view = checked(&mut slot, session)?;
+        let visible = if path == view.folder {
+            view.current_location(&path)
+        } else {
+            view.known(&path) || view.known_type_item(&path)
+        };
+        if !visible {
+            return Err("Choose a displayed item from the current scan.".into());
+        }
     }
-    if Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(path)
+    let mut finder = Command::new("/usr/bin/open");
+    if path != Path::new("/") {
+        finder.arg("-R");
+    }
+    if finder.arg(path)
         .status()
         .map_err(|e| e.to_string())?
         .success()

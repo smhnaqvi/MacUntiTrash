@@ -10,7 +10,8 @@ import Icon from "./Icon";
 import Sheet from "./Sheet";
 import ReviewDialog from "./ReviewDialog";
 import { ROWS_PER_PAGE, size } from "./model";
-import type { Receipt, Row, View, VolumeStats } from "./model";
+import type { FileTypesPosition, Receipt, Row, View, VolumeStats } from "./model";
+import { enter, useMotion } from "./motion";
 
 type Mode = "app" | "mac" | "folder" | "library" | "refresh" | "retry";
 interface Position {
@@ -21,6 +22,12 @@ interface Position {
   focusPath: string | null;
   reveal?: boolean;
   ascending?: boolean;
+  types?: FileTypesPosition | null;
+}
+
+interface FolderIntent {
+  path: string;
+  typeItem?: string;
 }
 
 function TransferReceipt({
@@ -122,6 +129,11 @@ export default function App() {
   const [page, setPage] = useState(0);
   const [inspected, setInspected] = useState<string | null>(null);
   const main = useRef<HTMLElement>(null);
+  const shell = useRef<HTMLDivElement>(null);
+  const [types, setTypes] = useState<FileTypesPosition | null>(null);
+  const [typeOrigin, setTypeOrigin] = useState<{ folder: string; position: Position } | null>(null);
+  const [reloadFolder, setReloadFolder] = useState<FolderIntent | null>(null);
+  const reloadButton = useRef<HTMLButtonElement>(null);
   const [sidebar, setSidebar] = useState(false);
   const [home, setHome] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
@@ -171,6 +183,19 @@ export default function App() {
           ? "mac"
           : "folder";
 
+  useMotion(shell, [], (root) => {
+    const toolbar = root.querySelector(".toolbar");
+    if (toolbar) enter(toolbar, { y: -4 });
+  });
+  const startVisible = !scanning && (home || !view);
+  useMotion(main, [startVisible, scanning, showReceipt], (root) => {
+    const panel = root.querySelector(".start, .scan-screen, .receipt");
+    if (panel) enter(panel);
+  });
+  useLayoutEffect(() => {
+    if (reloadFolder) reloadButton.current?.focus();
+  }, [reloadFolder]);
+
   useEffect(() => {
     const listener = listen<{ request: string; volume: VolumeStats | null }>(
       "scan-started",
@@ -201,13 +226,13 @@ export default function App() {
     const row =
       position && position !== "receipt" && position.focusPath
         ? main.current.querySelector<HTMLElement>(
-            '[data-inspect-path="' + CSS.escape(position.focusPath) + '"]',
+            (position.types ? '[data-type-item="' : '[data-inspect-path="') + CSS.escape(position.focusPath) + '"]',
           )
         : null;
     const focus =
       row ??
       document.getElementById(
-        position === "receipt" ? "receipt-heading" : "result-heading",
+        position === "receipt" ? "receipt-heading" : position?.types ? "file-types-heading" : "result-heading",
       );
     focus?.focus({ preventScroll: true });
     main.current.scrollTop =
@@ -225,6 +250,7 @@ export default function App() {
     if (inFlight.current) return;
     cancelFolder();
     inFlight.current = true;
+    setReloadFolder(null);
     setPhase(label);
     setMessage("");
     try {
@@ -250,28 +276,100 @@ export default function App() {
     void invoke("stop_scan", { request: String(id) }).catch(() => {});
   }
 
-  async function browse(path: string) {
+  function changeTypes(position: FileTypesPosition | null) {
+    if (inFlight.current) return;
+    cancelFolder();
+    setReloadFolder(null);
+    setTypes(position);
+  }
+
+  function dismissReload() {
+    setReloadFolder(null);
+    document.getElementById(types ? "file-types-heading" : "result-heading")?.focus();
+  }
+
+  function capturePosition(path: string, typeItem?: string): Position {
+    return {
+      page,
+      inspected: inspected ?? view?.rows[0]?.path ?? null,
+      ascending,
+      types,
+      scrollTop: main.current?.scrollTop ?? 0,
+      tableScrollTop: main.current?.querySelector(".table-scroll")?.scrollTop ?? 0,
+      focusPath: typeItem ?? (view?.rows.some((row) => row.path === path) ? path : inspected),
+    };
+  }
+
+  function showTypeItem(view: View, path: string) {
+    const index = view.rows.findIndex((row) => row.path === path);
+    if (index < 0) return null;
+    return {
+      page: Math.floor(index / ROWS_PER_PAGE),
+      inspected: path,
+      focusPath: path,
+      scrollTop: 0,
+      reveal: true,
+    };
+  }
+
+  function applyPosition(position: Position | null) {
+    setTypes(position?.types ?? null);
+    setAscending(position?.ascending ?? false);
+    setPage(position?.page ?? 0);
+    setInspected(position?.inspected ?? null);
+  }
+
+  function openTypeParent(item: string) {
+    if (!view || inFlight.current) return;
+    const path = item.slice(0, item.lastIndexOf("/")) || "/";
+    if (path === view.folder) {
+      cancelFolder();
+      setReloadFolder(null);
+      setTypeOrigin({ folder: view.folder, position: capturePosition(path, item) });
+      applyPosition(showTypeItem(view, item));
+      requestAnimationFrame(() => main.current?.querySelector<HTMLElement>(
+        '[data-inspect-path="' + CSS.escape(item) + '"]',
+      )?.focus());
+      return;
+    }
+    void browse({ path, typeItem: item });
+  }
+
+  function backToTypes() {
+    if (!view || !typeOrigin || inFlight.current) return;
+    if (view.folder !== typeOrigin.folder) {
+      void browse({ path: typeOrigin.folder });
+      return;
+    }
+    const position = typeOrigin.position;
+    applyPosition(position);
+    setTypeOrigin(null);
+    requestAnimationFrame(() => {
+      if (main.current) main.current.scrollTop = position.scrollTop;
+      main.current?.querySelector<HTMLElement>(
+        '[data-type-item="' + CSS.escape(position.focusPath ?? "") + '"]',
+      )?.focus({ preventScroll: true });
+    });
+  }
+
+  async function browse(intent: FolderIntent, reload = false) {
     if (!view || inFlight.current) return;
     cancelFolder();
+    setReloadFolder(null);
     const id = ++serial.current;
     folderRequest.current = id;
     setLoadingFolder(true);
     setMessage("");
-    const current: Position = {
-      page,
-      inspected: inspected ?? view?.rows[0]?.path ?? null,
-      ascending,
-      scrollTop: main.current?.scrollTop ?? 0,
-      tableScrollTop:
-        main.current?.querySelector(".table-scroll")?.scrollTop ?? 0,
-      focusPath: view?.rows.some((row) => row.path === path)
-        ? path!
-        : inspected,
-    };
-    const args = { path, session: view.session, request: id };
+    const { path, typeItem } = intent;
+    const current = capturePosition(path, typeItem);
+    const args = { path, typeItem: typeItem ?? null, session: view.session, request: id };
     try {
-      await invoke("prepare_folder", args);
+      const result = await invoke<"ready" | "reloadRequired">("prepare_folder", { ...args, reload });
       if (folderRequest.current !== id) return;
+      if (result === "reloadRequired") {
+        setReloadFolder(intent);
+        return;
+      }
       // Activation switches the native session. Serialize this short commit with file actions.
       inFlight.current = true;
       setPhase("Opening folder");
@@ -280,11 +378,16 @@ export default function App() {
         preserve: [...picked],
       });
       history.current.set(view.folder, current);
-      const saved = history.current.get(next.folder);
-      restore.current = saved ?? null;
-      setAscending(saved?.ascending ?? false);
-      setPage(saved?.page ?? 0);
-      setInspected(saved?.inspected ?? null);
+      let saved = history.current.get(next.folder) ?? null;
+      if (typeItem) {
+        setTypeOrigin({ folder: view.folder, position: current });
+        saved = showTypeItem(next, typeItem);
+      } else if (typeOrigin && next.folder === typeOrigin.folder) {
+        saved = typeOrigin.position;
+        setTypeOrigin(null);
+      }
+      restore.current = saved;
+      applyPosition(saved);
       setView(next);
     } catch (error) {
       if (folderRequest.current === id) setMessage(String(error));
@@ -334,6 +437,8 @@ export default function App() {
         if (!next) return;
         setHome(false);
         setShowReceipt(false);
+        setTypes(null);
+        setTypeOrigin(null);
         if (mode === "refresh" && view && view.folder !== view.root) {
           for (const folder of history.current.keys()) {
             if (folder === view.folder || folder.startsWith(view.folder + "/"))
@@ -401,6 +506,8 @@ export default function App() {
         { session: view?.session, paths: [...picked] },
       );
       restore.current = "receipt";
+      setTypes(null);
+      setTypeOrigin(null);
       history.current.clear();
       setReceipt(result.receipt);
       setShowReceipt(true);
@@ -427,6 +534,7 @@ export default function App() {
     setSidebar(false);
     if (id === "start") {
       setHome(true);
+      setReloadFolder(null);
       setMessage("");
       requestAnimationFrame(() =>
         document.getElementById("scan-title")?.focus(),
@@ -448,7 +556,7 @@ export default function App() {
   const showingResults = view && !home && !scanning && !showReceipt;
   return (
     <>
-      <div className={isTauri() ? "shell native" : "shell"}>
+      <div ref={shell} className={isTauri() ? "shell native" : "shell"}>
         <header className="toolbar">
           <button
             className="sidebar-toggle"
@@ -529,6 +637,7 @@ export default function App() {
                     onClick={() => {
                       if (inFlight.current) return;
                       cancelFolder();
+                      setReloadFolder(null);
                       setShowReceipt(true);
                       requestAnimationFrame(() =>
                         document.getElementById("receipt-heading")?.focus(),
@@ -562,14 +671,18 @@ export default function App() {
                   browseDisabled={busy}
                   picked={picked}
                   onToggle={toggle}
-                  onBrowse={(path) => void browse(path)}
+                  onBrowse={(path) => void browse({ path })}
+                  types={types}
+                  onTypes={changeTypes}
+                  onTypeParent={openTypeParent}
+                  onBackToTypes={typeOrigin ? backToTypes : undefined}
                   onRefresh={() => scan("refresh")}
                   onLibrary={() => scan("library")}
-                  onReveal={(row) =>
+                  onReveal={(path) =>
                     void act("Opening Finder", () =>
                       invoke("reveal_in_finder", {
                         session: view.session,
-                        path: row.path,
+                        path,
                       }),
                     )
                   }
@@ -587,6 +700,17 @@ export default function App() {
               {message === "Scan stopped." && view
                 ? "Scan stopped. Your previous results and selection are still here."
                 : message}
+            </div>
+          )}
+          {reloadFolder && (
+            <div className="notice" role="status" onKeyDown={(event) => {
+              if (event.key === "Escape") dismissReload();
+            }}>
+              This folder’s saved results are unavailable. Scan this folder to open it.{" "}
+              <button ref={reloadButton} onClick={() => void browse(reloadFolder, true)}>
+                Scan Folder
+              </button>{" "}
+              <button onClick={dismissReload}>Cancel</button>
             </div>
           )}
           {loadingFolder && showFolderStatus && (

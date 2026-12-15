@@ -5,7 +5,8 @@ import {
   size,
   skippedInRow,
 } from "./model";
-import type { Row, View, VolumeStats } from "./model";
+import type { FileTypeCategory, FileTypesPosition, Row, View, VolumeStats } from "./model";
+import { enterRows, useMotion } from "./motion";
 import Icon from "./Icon";
 import Sheet from "./Sheet";
 import { StartupVolume, LocationProgress } from "./StorageBars";
@@ -21,7 +22,11 @@ interface ResultsProps {
   onBrowse: (path: string) => void;
   onRefresh: () => void;
   onLibrary: () => void;
-  onReveal: (row: Row) => void;
+  onReveal: (path: string) => void;
+  types: FileTypesPosition | null;
+  onTypes: (position: FileTypesPosition | null) => void;
+  onTypeParent: (path: string) => void;
+  onBackToTypes?: () => void;
   page: number;
   onPage: (page: number) => void;
   inspected: string | null;
@@ -196,6 +201,10 @@ export default function Results({
   onRefresh,
   onLibrary,
   onReveal,
+  types,
+  onTypes,
+  onTypeParent,
+  onBackToTypes,
   page,
   onPage,
   inspected,
@@ -230,7 +239,7 @@ export default function Results({
   );
   const partial = view.skipped > 0 || view.links > 0;
   const hasMap =
-    !view.app &&
+    !types && !view.app &&
     !overview &&
     (view.folder === view.root || view.rows.some((row) => row.browse));
   function showInspector(opener: HTMLElement) {
@@ -375,7 +384,7 @@ export default function Results({
     <button
       onClick={() => {
         if (selected.browse) setSheet(null);
-        onReveal(selected);
+        onReveal(selected.path);
       }}
       disabled={busy}
     >
@@ -432,7 +441,44 @@ export default function Results({
             ? folder.replace(/\.app$/i, "")
             : folder}
       </h1>
-      {view.app ? (
+      {(!view.app || view.bundlePresent) && (
+        <button
+          className="location-path location-target"
+          disabled={busy}
+          onClick={() => onReveal(view.folder)}
+          title={view.folder}
+          aria-label="Show current location in Finder"
+        >
+          <Icon name="external" size={15} />
+          <span dir="auto">{overview ? "Startup disk" : view.folder}</span>
+        </button>
+      )}
+      {!view.app && (
+        <div className="result-view-switch">
+          {onBackToTypes && (
+            <button disabled={browseDisabled} onClick={onBackToTypes}>
+              Back to File Types
+            </button>
+          )}
+          <button disabled={browseDisabled} aria-pressed={types === null} onClick={() => onTypes(null)}>
+            Folders
+          </button>
+          <button disabled={browseDisabled} aria-pressed={types !== null} onClick={() => onTypes(types ?? { label: null, page: 0 })}>
+            File Types
+          </button>
+        </div>
+      )}
+      {types && !view.app ? (
+        <FileTypes
+          categories={view.fileTypes ?? null}
+          position={types}
+          onPosition={onTypes}
+          busy={busy}
+          onReveal={onReveal}
+          onTypeParent={onTypeParent}
+          onRefresh={onRefresh}
+        />
+      ) : view.app ? (
         <>
           <p>The app bundle is separate from possible related Library items.</p>
           {view.rows.filter((row) => row.path === view.root).map(appRow)}
@@ -536,7 +582,6 @@ export default function Results({
         </>
       ) : (
         <>
-          <p className="location-path">{view.folder}</p>
           <div className="full-measurement">
             {hasMap || partial ? (
               measurement
@@ -768,6 +813,136 @@ export default function Results({
           {map}
         </Sheet>
       )}
+    </section>
+  );
+}
+
+const typeLabels: Record<string, string> = {
+  Packages: "Apps & libraries",
+  Other: "Other files",
+};
+const TYPE_PAGE = 30;
+
+function FileTypes({
+  categories,
+  busy,
+  onReveal,
+  onTypeParent,
+  onRefresh,
+  position,
+  onPosition,
+}: {
+  categories: FileTypeCategory[] | null;
+  busy: boolean;
+  onReveal: (path: string) => void;
+  onTypeParent: (path: string) => void;
+  onRefresh: () => void;
+  position: FileTypesPosition;
+  onPosition: (position: FileTypesPosition) => void;
+}) {
+  const active = categories?.find((category) => category.label === position.label);
+  const page = Math.min(position.page, Math.max(0, Math.ceil((active?.items.length ?? 0) / TYPE_PAGE) - 1));
+  const heading = useRef<HTMLHeadingElement>(null);
+  const ledger = useRef<HTMLElement>(null);
+  useMotion(ledger, [active, page], (root) => {
+    enterRows(root, ".ledger-caption, .type-note, .result-empty, .type-category, .type-file");
+  });
+  const total = categories?.reduce((bytes, category) => bytes + category.bytes, 0) ?? 0;
+  const start = page * TYPE_PAGE;
+  const displayLabel = (label: string) => typeLabels[label] ?? label;
+  const itemCount = (category: FileTypeCategory) =>
+    count(category.count) + (category.label === "Packages"
+      ? category.count === 1 ? " package" : " packages"
+      : category.count === 1 ? " file" : " files");
+
+  function showCategory(category: FileTypeCategory) {
+    onPosition({ label: category.label, page: 0 });
+    requestAnimationFrame(() => heading.current?.focus());
+  }
+
+  return (
+    <section ref={ledger} className="result-ledger type-ledger" aria-labelledby="file-types-heading">
+      {active && <button className="result-control" disabled={busy} onClick={() => {
+        onPosition({ label: null, page: 0 });
+        const label = active.label;
+        requestAnimationFrame(() =>
+          document.getElementById("file-type-" + label)?.focus());
+      }}>‹ All file types</button>}
+      <div className="ledger-caption">
+        <h2 id="file-types-heading" tabIndex={-1} ref={heading}>
+          {active ? displayLabel(active.label) : "File types"}
+        </h2>
+        {categories && (
+          <span>{active ? itemCount(active) + " · " + size(active.bytes) : size(total) + " scanned"}</span>
+        )}
+      </div>
+      {!categories ? (
+        <p className="result-empty">
+          Scan this folder again to update its file types.{" "}
+          <button className="result-control" disabled={busy} onClick={onRefresh}>Scan again</button>
+        </p>
+      ) : active ? (
+        <>
+          <p className="type-note">
+            {active.items.length < active.count
+              ? "Largest " + count(active.items.length) + " available paths shown. Totals include all scanned items in this category."
+              : "Largest first. Open an item’s folder to review it in context."}
+          </p>
+          <ul>
+            {active.items.slice(start, start + TYPE_PAGE).map((item) => (
+              <li className="type-file" key={item.path}>
+                <div className="item-text">
+                  <b dir="auto">{basename(item.path)}</b>
+                  <span className="type-path" dir="ltr" title={item.path}>{item.path}</span>
+                </div>
+                <span className="item-bytes">{size(item.bytes)}</span>
+                <div className="type-actions">
+                  <button className="result-control" disabled={busy} onClick={() => onReveal(item.path)}
+                    aria-label={"Show " + item.path + " in Finder"}><Icon name="external" size={15} /> Show in Finder</button>
+                  <button className="result-control" data-type-item={item.path} disabled={busy} onClick={() => onTypeParent(item.path)}
+                    aria-label={"Open containing folder for " + item.path}><Icon name="folder" size={15} /> Open folder</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {active.items.length > TYPE_PAGE && (
+            <nav className="result-pages" aria-label="File type pages">
+              <button className="result-control" disabled={busy || page === 0} onClick={() => {
+                onPosition({ label: active.label, page: page - 1 });
+                heading.current?.focus();
+              }}>Previous</button>
+              <span>Page {page + 1} of {Math.ceil(active.items.length / TYPE_PAGE)}</span>
+              <button className="result-control" disabled={busy || start + TYPE_PAGE >= active.items.length} onClick={() => {
+                onPosition({ label: active.label, page: page + 1 });
+                heading.current?.focus();
+              }}>Next</button>
+            </nav>
+          )}
+        </>
+      ) : categories.length ? (
+        <>
+          <p className="type-note">Grouped by file extension. App bundles and libraries are counted as single items. Hard-linked files are counted once.</p>
+          <ul>
+            {categories.map((category) => (
+              <li className="type-category" key={category.label}>
+                <button type="button" className="type-category-button"
+                  id={"file-type-" + category.label}
+                  disabled={busy} onClick={() => showCategory(category)}>
+                  <span className="item-text">
+                    <b>{displayLabel(category.label)}</b>
+                    <span>{itemCount(category)}</span>
+                  </span>
+                  <span className="type-meter" aria-hidden="true">
+                    <span style={{ width: (total ? category.bytes / total * 100 : 0) + "%" }} />
+                  </span>
+                  <span className="item-bytes">{size(category.bytes)}</span>
+                  <Icon name="right" size={15} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : <p className="result-empty">No readable files or packages in this scan.</p>}
     </section>
   );
 }

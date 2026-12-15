@@ -19,6 +19,16 @@ export interface Row {
 export function skippedInRow(row: Row) {
   return row.partial + (row.browse ? (row.skippedLinks ?? 0) : 0);
 }
+export interface FileTypeCategory {
+  label: string;
+  bytes: number;
+  count: number;
+  items: { path: string; bytes: number }[];
+}
+export interface FileTypesPosition {
+  label: string | null;
+  page: number;
+}
 export interface View {
   session: number;
   root: string;
@@ -27,6 +37,7 @@ export interface View {
   bundlePresent: boolean;
   library: string | null;
   rows: Row[];
+  fileTypes?: FileTypeCategory[] | null;
   skipped: number;
   links: number;
   omitted: string[];
