@@ -188,8 +188,8 @@ export default function App() {
     if (toolbar) enter(toolbar, { y: -4 });
   });
   const startVisible = !scanning && (home || !view);
-  useMotion(main, [startVisible, scanning, showReceipt], (root) => {
-    const panel = root.querySelector(".start, .scan-screen, .receipt");
+  useMotion(main, [startVisible, showReceipt], (root) => {
+    const panel = root.querySelector(".start, .receipt");
     if (panel) enter(panel);
   });
   useLayoutEffect(() => {
