@@ -311,19 +311,17 @@ fn validate_type_item(
     session: u64,
     type_item: PathBuf,
     focus_only: Option<bool>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let mut slot = state.lock()?;
     let current = checked(&mut slot, session)?;
-    let valid = if focus_only.unwrap_or_default() {
-        current.known_type_item(&type_item)
-    } else {
-        current.check_type_destination(&current.folder, &type_item)?;
-        current.has_current_type_row(&type_item)
-    };
-    if !valid {
+    if focus_only.unwrap_or_default() {
+        return Ok(current.known_type_item(&type_item));
+    }
+    current.check_type_destination(&current.folder, &type_item)?;
+    if !current.has_current_type_row(&type_item) {
         return Err("Item changed. Scan again to review its folder.".into());
     }
-    Ok(())
+    Ok(true)
 }
 
 #[tauri::command]

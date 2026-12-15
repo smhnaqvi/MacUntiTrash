@@ -13,6 +13,7 @@ interface Args {
   request?: number;
   session?: number;
   restoreTypeItem?: string | null;
+  focusOnly?: boolean;
 }
 const calls: { cmd: string; args: Args }[] = [];
 let session = 0,
@@ -32,6 +33,8 @@ let startupManyTypes = false;
 let changeListingOnRefresh = false;
 let startupExtra = false;
 let rejectValidation = false;
+let rejectFocusOnce = false;
+let invalidFocusOnce = false;
 const typePaths = Array.from({ length: 32 }, (_, i) =>
   "/Fixture/Albums/Track-" + String(i).padStart(2, "0") + ".txt",
 );
@@ -180,6 +183,17 @@ mockIPC(
           ? { typeFocusValid: args.restoreTypeItem !== firstItem || !removedItem }
           : {}) };
       case "validate_type_item":
+        if (args.focusOnly) {
+          if (rejectFocusOnce) {
+            rejectFocusOnce = false;
+            throw Error("Temporary validation failure.");
+          }
+          if (invalidFocusOnce) {
+            invalidFocusOnce = false;
+            return false;
+          }
+          return true;
+        }
         if (rejectValidation) {
           rejectValidation = false;
           throw Error("File changed. Scan this folder again.");
@@ -842,6 +856,66 @@ async function run() {
   const activation = activations().slice(-1)[0];
   assert(activation.args.restoreTypeItem === firstItem,
     "Back did not request identity validation for the focused type item");
+
+  // An inspected folder is not a focused File Types item.
+  startupFixture = false;
+  startupManyTypes = false;
+  if (!button("Scan a Folder")) await click("Sidebar");
+  await click("Scan a Folder");
+  await at("Fixture");
+  await open("/Fixture/Albums");
+  await at("Albums");
+  (await until(
+    () => document.querySelector<HTMLButtonElement>('[data-inspect-path="/Fixture/Albums/Deep"]'),
+    "Missing inspected folder",
+  )).click();
+  if (document.querySelector("dialog[open]")) await click("Close");
+  await click("File Types");
+  (await until(() => document.getElementById("file-type-txt"), "Missing category")).click();
+  await back("Fixture");
+  await at("Fixture");
+  await backTo("Albums");
+  await at("Albums");
+  await until(() => document.getElementById("file-types-heading")?.textContent === "txt",
+    "Back did not restore the type category");
+  assert(activations().slice(-1)[0].args.restoreTypeItem == null,
+    "An inspected folder was sent as a type focus item");
+
+  // A transient validation error leaves the same-folder return available to retry.
+  await click("Next");
+  (await typeButton(nestedPaths[30])).click();
+  await until(
+    () => document.activeElement?.getAttribute("data-inspect-path") === nestedPaths[30],
+    "Local item did not open",
+  );
+  rejectFocusOnce = true;
+  const validationsBefore = calls.filter((c) => c.cmd === "validate_type_item" && c.args.focusOnly).length;
+  await click("Back to File Types");
+  await until(() => calls.filter((c) => c.cmd === "validate_type_item" && c.args.focusOnly).length > validationsBefore,
+    "Focus validation was not requested");
+  await frame();
+  assert(heading() === "Albums" && !!button("Back to File Types"),
+    "Transient validation error discarded the return");
+  await click("Back to File Types");
+  await until(
+    () => document.activeElement?.getAttribute("data-type-item") === nestedPaths[30],
+    "Retry did not restore the valid type item",
+  );
+  assert(document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2"),
+    "Retry lost the type page");
+
+  // A definite identity mismatch clears the stale return.
+  (await typeButton(nestedPaths[30])).click();
+  await until(
+    () => document.activeElement?.getAttribute("data-inspect-path") === nestedPaths[30],
+    "Local item did not reopen",
+  );
+  invalidFocusOnce = true;
+  await click("Back to File Types");
+  await until(() => document.activeElement?.id === "result-heading",
+    "Invalid type focus did not return to the folder heading");
+  assert(!button("Back to File Types") && button("Folders")?.getAttribute("aria-pressed") === "true",
+    "Identity mismatch retained the stale type return");
 }
 const output = document.querySelector("output")!;
 run()

@@ -318,7 +318,9 @@ export default function App() {
       types,
       scrollTop: main.current?.scrollTop ?? 0,
       tableScrollTop: main.current?.querySelector(".table-scroll")?.scrollTop ?? 0,
-      focusPath: typeItem ?? (view?.rows.some((row) => row.path === path) ? path : inspected),
+      focusPath: typeItem ?? (types
+        ? document.activeElement?.getAttribute("data-type-item") ?? null
+        : view?.rows.some((row) => row.path === path) ? path : inspected),
     };
   }
 
@@ -370,9 +372,9 @@ export default function App() {
       if (intent.backToTypes && path === view.folder) {
         const origin = intent.backToTypes;
         const item = origin.position.types ? origin.position.focusPath : null;
-        const valid = !item || await invoke("validate_type_item", {
+        const valid = !item || await invoke<boolean>("validate_type_item", {
           session: view.session, typeItem: item, focusOnly: true,
-        }).then(() => true, () => false);
+        });
         if (folderRequest.current !== id) return;
         applyPosition(valid ? origin.position : null);
         setTypeOrigins((origins) => origins.slice(0, -1));
