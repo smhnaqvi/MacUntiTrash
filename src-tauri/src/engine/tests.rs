@@ -171,6 +171,32 @@ fn drill_down_requires_context_and_rejects_mixed_personal_data() {
     assert_eq!(mixed.entries[&output].kind, Kind::Folder);
     assert!(mixed.selection(&[output]).is_err());
 }
+
+#[test]
+fn late_entry_invalidates_transfer_measurement() {
+    let f = Fixture::new();
+    let library = f.0.join("Library");
+    let cache = library.join("Caches/org.alpha.studio");
+    let view = View::application(&f.0.join("alpha/Studio.app"), Some(&library), &ACTIVE).unwrap();
+    let reviewed = &view.entries[&cache];
+    assert!(reviewed.selectable);
+
+    let late = cache.join("only-copy.txt");
+    let mut report = |visit: Visit<'_>| {
+        // The parent listing is already exhausted when its first child is visited.
+        if matches!(visit, Visit::Entry(parent) if parent == cache.as_path()) && !late.exists() {
+            fs::write(&late, b"personal").unwrap();
+        }
+    };
+    let current = measure_in_scope(&cache, &ACTIVE, None, &mut report, None, true);
+    assert_eq!(fs::read(&late).unwrap(), b"personal");
+    assert_ne!(
+        current.as_ref().ok(),
+        Some(&reviewed.size),
+        "transfer would include a file added after the directory was listed"
+    );
+}
+
 #[test]
 fn links_scopes_and_partial_retry() {
     let f = Fixture::new();

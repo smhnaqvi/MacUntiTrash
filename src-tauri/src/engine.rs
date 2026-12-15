@@ -124,8 +124,19 @@ pub enum Visit<'a> {
     },
 }
 
+fn transfer_stamp(m: &fs::Metadata) -> impl Eq + Hash {
+    (
+        key(m), m.mode(), m.size(), m.mtime(), m.mtime_nsec(),
+        m.ctime(), m.ctime_nsec(), m.nlink(), m.st_flags(), m.blocks(),
+    )
+}
+
 fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
-    measure_in_scope(path, cancel, None, &mut |_| {}, None)
+    measure_in_scope(path, cancel, None, &mut |_| {}, None, false)
+}
+
+fn measure_for_transfer(path: &Path) -> Result<Measure, String> {
+    measure_in_scope(path, &AtomicBool::new(false), None, &mut |_| {}, None, true)
 }
 
 fn measure_in_scope(
@@ -134,11 +145,13 @@ fn measure_in_scope(
     startup: Option<&StartupDisk>,
     report: &mut dyn FnMut(Visit<'_>),
     mut types: Option<(&mut FileIndex, bool)>,
+    revalidate: bool,
 ) -> Result<Measure, String> {
     let mut result = Measure::default();
     let mut digest = DefaultHasher::new();
     let dev = local(path)?.dev();
     let mut pending = vec![path.to_owned()];
+    let mut reviewed = Vec::new();
     let mut active_package: Option<(PathBuf, Key, u64)> = None;
     while let Some(entry) = pending.pop() {
         if cancel.load(Ordering::Relaxed) {
@@ -163,20 +176,11 @@ fn measure_in_scope(
             record_skip(&mut result.skipped, &mut result.omitted, &entry);
             continue;
         };
-        (
-            &entry,
-            key(&m),
-            m.mode(),
-            m.size(),
-            m.mtime(),
-            m.mtime_nsec(),
-            m.ctime(),
-            m.ctime_nsec(),
-            m.nlink(),
-            m.st_flags(),
-            m.blocks(),
-        )
-            .hash(&mut digest);
+        let stamp = transfer_stamp(&m);
+        (&entry, &stamp).hash(&mut digest);
+        if revalidate {
+            reviewed.push((entry.clone(), stamp));
+        }
         if !startup.map_or(m.dev() == dev, |disk| disk.allows(&entry, m.dev()))
             || unavailable(&entry, &m)
         {
@@ -259,6 +263,15 @@ fn measure_in_scope(
     }
     if let (Some((index, _)), Some((path, identity, bytes))) = (types, active_package) {
         index.record_package(&path, bytes, identity);
+    }
+    // A pathname can change after it has already been measured. Recheck all
+    // observed entries before authorizing a move, with the selected root last.
+    for (entry, stamp) in reviewed.into_iter().rev() {
+        let metadata = fs::symlink_metadata(&entry)
+            .map_err(|_| "Changed since review. Scan again before moving.")?;
+        if transfer_stamp(&metadata) != stamp {
+            return Err("Changed since review. Scan again before moving.".into());
+        }
     }
     result.fingerprint = digest.finish();
     Ok(result)
@@ -455,6 +468,7 @@ impl View {
             startup,
             report,
             index.map(|index| (index, kind == Kind::Package)),
+            false,
         )?;
         self.skipped += size.skipped;
         self.omitted
@@ -769,7 +783,7 @@ impl View {
             !running(id)
                 && bundle_identifier(&self.root).as_ref() == Ok(id)
                 && self.entries.get(&self.root).is_some_and(|e| {
-                    measure(&self.root, &AtomicBool::new(false)).is_ok_and(|m| m == e.size)
+                    measure_for_transfer(&self.root).is_ok_and(|m| m == e.size)
                 })
         })
     }
@@ -904,19 +918,27 @@ impl View {
                         return Err("Library changed. Choose it again.".into());
                     }
                 }
-                if within_package(p.parent().ok_or("Missing parent.")?) {
+                let parent = p.parent().ok_or("Missing parent.")?;
+                let parent_before = key(&local(parent)?);
+                if within_package(parent) {
                     return Err("This location is inside a package. Review it in Finder.".into());
                 }
                 if self.app_id.is_some() && !self.owner_current() {
                     return Err("Application changed or is running. Choose it again.".into());
                 }
                 if key(&local(&self.root)?) != self.root_id
-                    || (self.app_id.is_none()
-                        && key(&local(p.parent().ok_or("Missing parent.")?)?) != parent_id)
+                    || (self.app_id.is_none() && parent_before != parent_id)
                     || (e.kind == Kind::Build && !build_output(&p, &self.root))
-                    || measure(&p, &AtomicBool::new(false))? != e.size
+                    || measure_for_transfer(&p)? != e.size
                 {
                     return Err("Changed since review. Scan again before moving.".into());
+                }
+                if key(&local(&p)?) != e.identity
+                    || key(&local(parent)?) != parent_before
+                    || key(&local(&self.root)?) != self.root_id
+                    || self.app_id.as_deref().is_some_and(running)
+                {
+                    return Err("Changed since review or application is running. Review again.".into());
                 }
                 trash(&p)
             })();
