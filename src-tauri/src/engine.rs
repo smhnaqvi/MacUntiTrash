@@ -124,6 +124,7 @@ pub enum Visit<'a> {
     },
 }
 
+#[cfg(test)]
 fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
     measure_in_scope(path, cancel, None, &mut |_| {}, None)
 }
@@ -132,11 +133,17 @@ fn measure_for_transfer(
     path: &Path,
     report: &mut dyn FnMut(Visit<'_>),
 ) -> Result<Measure, String> {
+    let stamp = |m: &fs::Metadata| {
+        (key(m), m.mode(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+    };
+    let before = stamp(&local(path)?);
     let cancel = AtomicBool::new(false);
     let observed = measure_in_scope(path, &cancel, None, report, None)?;
-    // A file can change after the walker has visited it. Compare another
-    // summary rather than keeping a path and metadata for every entry.
-    if measure(path, &cancel)? != observed {
+    // Compare another summary rather than keeping metadata for every entry.
+    // The final root check also catches changes after its second listing.
+    if measure_in_scope(path, &cancel, None, report, None)? != observed
+        || stamp(&local(path)?) != before
+    {
         return Err("Changed during review. Scan again before moving.".into());
     }
     Ok(observed)

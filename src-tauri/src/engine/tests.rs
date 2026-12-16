@@ -174,27 +174,36 @@ fn drill_down_requires_context_and_rejects_mixed_personal_data() {
 
 #[test]
 fn late_entry_invalidates_transfer_measurement() {
-    let f = Fixture::new();
-    let library = f.0.join("Library");
-    let cache = library.join("Caches/org.alpha.studio");
-    let view = View::application(&f.0.join("alpha/Studio.app"), Some(&library), &ACTIVE).unwrap();
-    let reviewed = &view.entries[&cache];
-    assert!(reviewed.selectable);
+    for changed_pass in [1, 2] {
+        let f = Fixture::new();
+        let library = f.0.join("Library");
+        let cache = library.join("Caches/org.alpha.studio");
+        let view = View::application(&f.0.join("alpha/Studio.app"), Some(&library), &ACTIVE).unwrap();
+        let reviewed = &view.entries[&cache];
+        assert!(reviewed.selectable);
 
-    let late = cache.join("only-copy.txt");
-    let mut report = |visit: Visit<'_>| {
-        // The parent listing is already exhausted when its first child is visited.
-        if matches!(visit, Visit::Entry(parent) if parent == cache.as_path()) && !late.exists() {
-            fs::write(&late, b"personal").unwrap();
-        }
-    };
-    let current = measure_for_transfer(&cache, &mut report);
-    assert_eq!(fs::read(&late).unwrap(), b"personal");
-    assert_ne!(
-        current.as_ref().ok(),
-        Some(&reviewed.size),
-        "transfer would include a file added after the directory was listed"
-    );
+        let late = cache.join("only-copy.txt");
+        let mut pass = 0;
+        let mut report = |visit: Visit<'_>| {
+            if matches!(visit, Visit::Folder(folder) if folder == cache.as_path()) {
+                pass += 1;
+            }
+            // The parent listing is already exhausted when its first child is visited.
+            if matches!(visit, Visit::Entry(parent) if parent == cache.as_path())
+                && pass == changed_pass
+                && !late.exists()
+            {
+                fs::write(&late, b"personal").unwrap();
+            }
+        };
+        let current = measure_for_transfer(&cache, &mut report);
+        assert_eq!(fs::read(&late).unwrap(), b"personal");
+        assert_ne!(
+            current.as_ref().ok(),
+            Some(&reviewed.size),
+            "transfer would include a file added after listing on pass {changed_pass}"
+        );
+    }
 }
 
 #[test]
@@ -235,6 +244,28 @@ fn links_scopes_and_partial_retry() {
         0
     );
 }
+#[test]
+fn replacing_a_reviewed_file_with_symlink_does_not_move_its_target() {
+    let fixture = Fixture::new();
+    let batch = fixture.0.join("Batch");
+    let reviewed = batch.join("Checked file");
+    let original = fixture.0.join("original fixture file");
+    let protected = fixture.0.join("Workspace/ورودی build/Personal/Original film.mov");
+    let before = fs::read(&protected).unwrap();
+    let mut view = View::browse(&batch, &batch, &ACTIVE).unwrap();
+    fs::rename(&reviewed, &original).unwrap();
+    symlink(&protected, &reviewed).unwrap();
+
+    let result = view
+        .transfer(vec![reviewed.clone()], |_| panic!("substituted path was moved"))
+        .unwrap();
+    assert_eq!(result["count"], 0);
+    assert_eq!(result["results"][0]["inPlace"], false);
+    assert_eq!(fs::read_link(&reviewed).unwrap(), protected);
+    assert_eq!(fs::read(protected).unwrap(), before);
+    assert!(original.is_file());
+}
+
 #[test]
 fn application_identity_and_retained_data() {
     let f = Fixture::new();
