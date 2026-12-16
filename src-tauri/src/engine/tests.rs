@@ -332,6 +332,30 @@ fn transfer_validates_the_selected_bundle_with_one_pair_of_walks() {
 }
 
 #[test]
+fn retry_keeps_changed_bundle_out_of_trash_even_with_a_retained_pick() {
+    for (new_file, selectable) in [("Updated data", true), ("Uninstall tool", false)] {
+        let f = Fixture::new();
+        let app = f.0.join("alpha/Studio.app");
+        let library = f.0.join("Library");
+        let cache = library.join("Caches/org.alpha.studio");
+        let mut old = View::application(&app, Some(&library), &ACTIVE).unwrap();
+        let failed = old
+            .transfer(vec![cache.clone()], |_| Err("Access denied".into()))
+            .unwrap();
+        assert_eq!(failed["count"], 0);
+
+        fs::write(app.join("Contents").join(new_file), b"synthetic").unwrap();
+        let mut next = old.review_failure(&cache, &ACTIVE).unwrap();
+        assert_eq!(next.entries[&app].selectable, selectable);
+        next.keep_picks(&old, std::slice::from_ref(&app)).unwrap();
+
+        let receipt = next.transfer(vec![app], |_| Ok(())).unwrap();
+        assert_eq!(receipt["count"], 0);
+        assert_eq!(receipt["results"][0]["inPlace"], true);
+    }
+}
+
+#[test]
 fn stopped_scan_has_no_actionable_result() {
     let f = Fixture::new();
     assert!(View::browse(&f.0, &f.0, &AtomicBool::new(true)).is_err());

@@ -940,6 +940,13 @@ impl View {
                 if within_package(parent) {
                     return Err("This location is inside a package. Review it in Finder.".into());
                 }
+                if is_app_bundle
+                    && !self.entries.get(&p).is_some_and(|current| {
+                        current.selectable && current.identity == e.identity && current.size == e.size
+                    })
+                {
+                    return Err("Changed since review. Scan again before moving.".into());
+                }
                 if self.app_id.is_some() && !self.owner_current(report) {
                     return Err("Application changed or is running. Choose it again.".into());
                 }
