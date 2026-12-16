@@ -188,7 +188,7 @@ fn late_entry_invalidates_transfer_measurement() {
             fs::write(&late, b"personal").unwrap();
         }
     };
-    let current = measure_in_scope(&cache, &ACTIVE, None, &mut report, None, true);
+    let current = measure_for_transfer(&cache, &mut report);
     assert_eq!(fs::read(&late).unwrap(), b"personal");
     assert_ne!(
         current.as_ref().ok(),
