@@ -1,0 +1,22 @@
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK
+Folder picker requested
+Synthetic selection submitted
+Allocation map segment focused the matching native B row.
+Native request B → C superseded by Up → D; D stayed active.
+20 native B/C returns retained page 2 and the same check. Both Back variants restored File Types focus.
+Start heading ready
+Folder picker requested
+Synthetic selection submitted
+Native allocated row: zero.txt 0 B
+Native allocated row: sparse.dat 0 B
+Native allocated row: Original.mov 16 KiB
+Native allocated row: Hardlink.mov 16 KiB
+Native allocated row: Clone.mov 16 KiB
+Native ascending size sort control changed.
+Video category: two files, 32 KiB allocated from original and clone.
+Photos package was listed as one item; internal photo was absent.
+Window dimensions: 680 × 448
+Long Persian/English names present at minimum window. Native Enter, Tab and Escape preserved modal focus.
+Window dimensions: 1040 × 720
+Start heading ready
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK

@@ -1,0 +1,2 @@
+n=30 min=12.1 median=14.4 p95=17.4 max=17.4 ms
+Requests 70–99 started and logged no scan_result. Request 100 published the new fixture with 537 entries.

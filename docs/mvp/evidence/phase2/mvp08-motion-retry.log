@@ -1,0 +1,17 @@
+AX_REDUCE_MOTION value 0
+Folder picker requested
+AX_REDUCE_MOTION value 1
+Picker enabled Open after confirmed Go To
+Pressed Open in 101.3 ms
+Motion change acknowledged by System Settings for request=61. Scan result already registered: false.
+Native scan completed successfully after the live system setting change.
+AX_REDUCE_MOTION value 0
+AXWindow Motion nil
+AXStaticText Reduce motion nil
+AXCheckBox AX_REDUCE_MOTION Optional(0)
+AXStaticText Vehicle Motion Cues nil
+AXStaticText Dots appear near the edges of your Mac screen. They follow the movement of the vehicle and may help reduce motion sickness. nil
+AXCheckBox AX_MOTION_CUES Optional(0)
+AXButton AX_MOTION_CUES_CUSTOMIZE nil
+AXStaticText Motion nil
+System Reduce Motion false

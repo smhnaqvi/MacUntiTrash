@@ -1,0 +1,6 @@
+com.deviatech.spaceglance
+0.1.8
+Format=app bundle with Mach-O thin (arm64)
+Signature=adhoc
+28872132768403e3d18d96d338272a6ea6d9206c0c34929e64a3f9094a9a23be  QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance
+f190a1502e856b45a08cc441cc753a3dbaf04f13

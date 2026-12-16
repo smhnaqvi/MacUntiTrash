@@ -1,0 +1,32 @@
+Device Identifier:         disk5s1
+   Volume Name:               SpaceGlanceQA
+   Mount Point:               QA/evidence/phase2/volume
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK
+Identity and SHA verified MVP06/alpha/Studio.app
+Identity and SHA verified MVP06/Library/Caches/org.alpha.studio
+Identity and SHA verified MVP06/beta/Studio.app
+Identity and SHA verified MVP06/Library/Application Support/org.alpha.studio
+Identity and SHA verified MVP06/Library/Containers/org.alpha.studio
+Identity and SHA verified MVP06/Library/Caches/org.beta.studio
+Identity and SHA verified MVP06/Library/Group Containers/group.org.studio
+Start heading ready
+App picker ready
+Synthetic selection submitted
+Library picker ready
+Synthetic selection submitted
+org.alpha.studio visible=true
+org.beta.studio visible=false
+group.org.studio visible=false
+Verified all exact synthetic paths in the confirmation
+Verified all exact synthetic paths in the confirmation
+Pressed Move to Trash inside the verified confirmation
+2 items moved to Trash
+2 items moved to Trash
+Moved · 2
+Identity and SHA verified MVP06/beta/Studio.app
+Identity and SHA verified MVP06/Library/Application Support/org.alpha.studio
+Identity and SHA verified MVP06/Library/Containers/org.alpha.studio
+Identity and SHA verified MVP06/Library/Caches/org.beta.studio
+Identity and SHA verified MVP06/Library/Group Containers/group.org.studio
+Restored and reverified MVP06/alpha/Studio.app
+Restored and reverified MVP06/Library/Caches/org.alpha.studio

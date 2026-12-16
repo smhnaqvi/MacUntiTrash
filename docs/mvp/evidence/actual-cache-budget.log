@@ -1,0 +1,8 @@
+Finished `test` profile [unoptimized] target(s) in 0.10s
+     Running unittests src/main.rs (QA/build-target/debug/build/spaceglance/07fb716a7ee1878e/out/spaceglance-07fb716a7ee1878e)
+
+running 1 test
+cache_budget=40000; initial=WalkTrace { folders: 30, entries: 40044 }; cold_small=WalkTrace { folders: 2, entries: 2 }; cold_large=WalkTrace { folders: 1, entries: 40001 }; root_returns=0_walks; evicted_reentry=reload_required; warm_large=WalkTrace { folders: 0, entries: 0 }
+test navigation::tests::actual_snapshot_budget_eviction_requires_reload ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 4.25s

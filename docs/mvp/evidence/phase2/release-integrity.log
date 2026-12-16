@@ -1,0 +1,7 @@
+f190a15 Preserve bundle selection identity after rechecking a failed move
+d478d83 Avoid duplicate validation of a selected app bundle
+d7ca2a1 Reject late transfer-root mutations on either validation pass
+2eab271 Bound memory during transfer revalidation
+cba3895 Recheck observed files before transferring a selection
+## codex/spaceglance-mvp
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK

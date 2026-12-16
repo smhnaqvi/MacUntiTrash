@@ -1,0 +1,12 @@
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK
+Initial VoiceOver: off
+AX_VOICEOVER_ENABLED value 1
+Verified native fixture message: Review an App
+Found exact return to fixture button: Review an App
+Focused exact return button
+Requested VoiceOver to read its cursor
+VoiceOver speech query unavailable: 100:117: execution error: VoiceOver got an error: AppleEvent timed out. (-1712)
+SpaceGlance is not frontmost
+Found exact return to fixture button: Review an App
+Focused exact return button
+AX_VOICEOVER_ENABLED value 0
