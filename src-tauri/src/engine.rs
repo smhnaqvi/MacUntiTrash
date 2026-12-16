@@ -785,12 +785,12 @@ impl View {
                 && bundle_identifier(&self.root).as_ref() == Ok(id)
         })
     }
-    pub fn owner_current(&self) -> bool {
+    fn owner_current(&self, report: &mut dyn FnMut(Visit<'_>)) -> bool {
         self.app_id.as_ref().is_some_and(|id| {
             !running(id)
                 && bundle_identifier(&self.root).as_ref() == Ok(id)
                 && self.entries.get(&self.root).is_some_and(|e| {
-                    measure_for_transfer(&self.root, &mut |_| {}).is_ok_and(|m| m == e.size)
+                    measure_for_transfer(&self.root, report).is_ok_and(|m| m == e.size)
                 })
         })
     }
@@ -905,8 +905,17 @@ impl View {
     }
     pub fn transfer(
         &mut self,
+        paths: Vec<PathBuf>,
+        trash: impl FnMut(&Path) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        self.transfer_with_progress(paths, trash, &mut |_| {})
+    }
+
+    fn transfer_with_progress(
+        &mut self,
         mut paths: Vec<PathBuf>,
         mut trash: impl FnMut(&Path) -> Result<(), String>,
+        report: &mut dyn FnMut(Visit<'_>),
     ) -> Result<Value, String> {
         self.selection(&paths)?;
         paths.sort_by_key(|p| p == &self.root);
@@ -916,6 +925,7 @@ impl View {
         let mut failed = false;
         for p in paths {
             let (e, parent_id) = self.reviewed(&p).ok_or("Selection is unavailable.")?;
+            let is_app_bundle = self.app_id.is_some() && p == self.root;
             let checked = (|| {
                 if p == self.root && failed {
                     return Err("Bundle kept so you can review the remaining files again.".into());
@@ -930,13 +940,14 @@ impl View {
                 if within_package(parent) {
                     return Err("This location is inside a package. Review it in Finder.".into());
                 }
-                if self.app_id.is_some() && !self.owner_current() {
+                if self.app_id.is_some() && !self.owner_current(report) {
                     return Err("Application changed or is running. Choose it again.".into());
                 }
                 if key(&local(&self.root)?) != self.root_id
                     || (self.app_id.is_none() && parent_before != parent_id)
                     || (e.kind == Kind::Build && !build_output(&p, &self.root))
-                    || measure_for_transfer(&p, &mut |_| {})? != e.size
+                    // owner_current already measured the reviewed bundle.
+                    || (!is_app_bundle && measure_for_transfer(&p, report)? != e.size)
                 {
                     return Err("Changed since review. Scan again before moving.".into());
                 }

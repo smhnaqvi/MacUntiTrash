@@ -309,6 +309,29 @@ fn application_identity_and_retained_data() {
     assert!(guarded.entries.values().all(|e| !e.selectable));
 }
 #[test]
+fn transfer_validates_the_selected_bundle_with_one_pair_of_walks() {
+    let f = Fixture::new();
+    let app = f.0.join("alpha/Studio.app");
+    let mut view = View::application(&app, None, &ACTIVE).unwrap();
+    let mut bundle_walks = 0;
+
+    let receipt = view
+        .transfer_with_progress(
+            vec![app.clone()],
+            |path| fs::rename(path, f.0.join("Moved.app")).map_err(|error| error.to_string()),
+            &mut |visit| {
+                if matches!(visit, Visit::Folder(folder) if folder == app.as_path()) {
+                    bundle_walks += 1;
+                }
+            },
+        )
+        .unwrap();
+
+    assert_eq!(receipt["count"], 1);
+    assert_eq!(bundle_walks, 2);
+}
+
+#[test]
 fn stopped_scan_has_no_actionable_result() {
     let f = Fixture::new();
     assert!(View::browse(&f.0, &f.0, &AtomicBool::new(true)).is_err());
@@ -381,7 +404,7 @@ fn library_rescan_requires_same_bundle_identity() {
         app.join("Contents/Info.plist"),
     )
     .unwrap();
-    assert!(!view.same_application() && !view.owner_current());
+    assert!(!view.same_application() && !view.owner_current(&mut |_| {}));
 }
 
 #[test]
