@@ -13,6 +13,7 @@ use std::sync::{
     Arc, Mutex, MutexGuard,
 };
 use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem, MenuItemKind};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use trash::macos::{DeleteMethod, TrashContextExtMacos};
@@ -87,8 +88,24 @@ fn volume_snapshot(folder: &Path) -> Value {
     )
 }
 
+#[tauri::command]
+fn startup_volume() -> Value {
+    volume_snapshot(Path::new("/"))
+}
+
 fn output_with_volume(view: &mut View, session: u64) -> Value {
     let mut output = view.output(session);
+    if view.app_id.is_some() && view.bundle_present() {
+        if let Some(path) = view.root.to_str().and_then(|s| CString::new(s).ok()) {
+            let mut buffer = vec![0u8; 65536];
+            // SAFETY: path is UTF-8 and NUL-terminated. AppKit copies at most buffer.len() bytes.
+            if unsafe { sg_app_icon(path.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len()) } {
+                if let Ok(png) = std::ffi::CStr::from_bytes_until_nul(&buffer) {
+                    output["appIcon"] = json!(png.to_string_lossy());
+                }
+            }
+        }
+    }
     if let Some(summary) = &view.startup_scan {
         output["scanSummary"] = summary.clone();
     }
@@ -480,11 +497,35 @@ async fn trash_paths(app: AppHandle, session: u64, paths: Vec<PathBuf>) -> Resul
     .await
     .map_err(|e| e.to_string())?
 }
+
+extern "C" {
+    fn sg_show_about();
+    fn sg_app_icon(path: *const libc::c_char, out: *mut libc::c_char, capacity: usize) -> bool;
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .menu(|app| {
+            let menu = Menu::default(app)?;
+            // Tauri puts About first in the macOS application menu.
+            if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
+                let about =
+                    MenuItem::with_id(app, "about", "About SpaceGlance", true, None::<&str>)?;
+                application.remove_at(0)?;
+                application.prepend(&about)?;
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == "about" {
+                // SAFETY: AppKit requires the main thread.
+                let _ = app.run_on_main_thread(|| unsafe { sg_show_about() });
+            }
+        })
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![
+            startup_volume,
             run_scan,
             validate_type_item,
             prepare_folder,

@@ -34,6 +34,7 @@ export interface View {
   root: string;
   folder: string;
   app: string | null;
+  appIcon?: string;
   bundlePresent: boolean;
   library: string | null;
   rows: Row[];
