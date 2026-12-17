@@ -2,7 +2,13 @@
 
 ![SpaceGlance icon](src-tauri/icons/128x128.png)
 
-SpaceGlance helps you follow disk usage inside a chosen folder and review an application and its exact bundle-ID matches in a separately chosen user Library.
+SpaceGlance is a macOS utility for finding large folders, comparing file types and reviewing applications. Scan Mac shows accessible startup locations in read-only mode. Scan a Folder and Review an App open native pickers.
+
+## Getting started
+
+On macOS 12 or later, start with a small test folder. Select a chart segment to inspect it, then use File Types to locate specific files. Allocation shares use the listed items as their denominator. The startup capacity meter shows volume usage separately. Returning from Start restores the current results without starting another scan.
+
+Open **SpaceGlance → About SpaceGlance** for the installed version, build and developer website. Use Escape or Command-W to close the panel.
 
 ## What you can review
 
@@ -24,6 +30,10 @@ npm run tauri dev
 ```
 
 Check changes with `npm run build` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`.
+
+## Local build and rollback
+
+Run `npm run tauri -- build --bundles app` to build a local application without changing the version. The default output is `src-tauri/target/release/bundle/macos/SpaceGlance.app`. A local build has no distribution guarantee. For a signed distribution DMG, verify the signature and notarization before copying SpaceGlance to Applications. Keep the previous verified application until testing is complete. To roll back, quit SpaceGlance and restore that copy. Replacing the app does not undo Trash operations.
 
 ## Mac App Store build
 
