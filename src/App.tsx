@@ -194,9 +194,14 @@ export default function App() {
       ),
     [receipt],
   );
+  const [scanHidden, setScanHidden] = useState(false);
+  const stayOnStart = useRef(false);
+  const [destination, setDestination] = useState<"folder" | "app" | null>(null);
+  const pendingSwitch = useRef<"folder" | "app" | null>(null);
   const busy = Boolean(phase);
   const scanning = phase === "Scanning" || phase === "Preparing scan";
-  const source: Source = scanning
+  const canNavigate = scanning && startupScan && !stopping;
+  const source: Source = scanHidden ? "start" : scanning
     ? scanSource
     : home || !view
       ? "start"
@@ -210,7 +215,7 @@ export default function App() {
     const toolbar = root.querySelector(".toolbar");
     if (toolbar) enter(toolbar, { y: -4 });
   });
-  const startVisible = !scanning && (home || !view);
+  const startVisible = scanHidden || (!scanning && (home || !view));
   useMotion(main, [startVisible, showReceipt], (root) => {
     const panel = root.querySelector(".start, .receipt");
     if (panel) enter(panel);
@@ -288,6 +293,9 @@ export default function App() {
       inFlight.current = false;
       request.current = "";
       setStopping(false);
+      setDestination(null);
+      stayOnStart.current = false;
+      setScanHidden(false);
       setProgress(null);
       setScanVolume(null);
       setPhase("");
@@ -508,7 +516,8 @@ export default function App() {
               shell.current?.querySelector<HTMLButtonElement>(".sidebar-toggle") ?? null;
           return;
         }
-        setHome(false);
+        if (stayOnStart.current) previous.current = null;
+        setHome(stayOnStart.current);
         setShowReceipt(false);
         setTypes(null);
         if (mode === "refresh" && view) {
@@ -639,6 +648,18 @@ export default function App() {
       setInspected(null);
     });
   }
+  // Wait for run_scan to release the native session before opening another picker.
+  useEffect(() => {
+    if (busy || !pendingSwitch.current) return;
+    const next = pendingSwitch.current;
+    pendingSwitch.current = null;
+    if (message && message !== "Scan stopped.") return;
+    const trigger = shell.current?.querySelector<HTMLButtonElement>(
+      `.sources [data-source="${next}"]`,
+    );
+    scan(next, undefined, trigger?.offsetWidth ? trigger : undefined);
+  }, [busy, message]);
+
   async function stop() {
     try {
       setStopping(true);
@@ -649,6 +670,17 @@ export default function App() {
     }
   }
   function choose(id: Source, trigger: HTMLButtonElement) {
+    if (canNavigate) {
+      setSidebar(false);
+      if (id === "start" || id === "mac") {
+        setScanHidden(id === "start");
+        stayOnStart.current = id === "start";
+        if (id === "start") requestAnimationFrame(() => document.getElementById("scan-title")?.focus());
+      } else {
+        setDestination(id);
+      }
+      return;
+    }
     // Start only hides results. It does not replace the session being validated.
     if (inFlight.current && !(id === "start" && selectionQueue.current.length)) return;
     cancelFolder();
@@ -672,10 +704,11 @@ export default function App() {
     <button
       key={item.id}
       className="source-button"
+      data-source={item.id}
       title={item.name}
       aria-label={item.name}
       aria-current={source === item.id ? "page" : undefined}
-      disabled={busy || (bytes === null && item.id !== "start")}
+      disabled={(busy && !canNavigate) || (bytes === null && item.id !== "start")}
       onClick={(event) => choose(item.id, event.currentTarget)}
     >
       <Icon name={item.icon} size={18} />
@@ -690,7 +723,7 @@ export default function App() {
           <button
             className="sidebar-toggle"
             onClick={() => setSidebar(true)}
-            disabled={busy}
+            disabled={busy && !canNavigate}
           >
             <Icon name="menu" size={15} />
             Sidebar
@@ -720,8 +753,9 @@ export default function App() {
                 lastResultFocus.current = event.target;
             }}
           >
-            {scanning ? (
+            {scanning && (
               <ScanProgress
+                hidden={scanHidden}
                 source={scanSource}
                 startup={startupScan}
                 active={phase === "Scanning"}
@@ -730,7 +764,8 @@ export default function App() {
                 progress={progress}
                 onStop={stop}
               />
-            ) : message === "Scan stopped." && (!view || home) ? (
+            )}
+            {scanning && !scanHidden ? null : message === "Scan stopped." && (!view || home) ? (
               <section className="scan-screen">
                 <h1>Scan canceled</h1>
                 <p>No new results. Nothing was moved.</p>
@@ -744,11 +779,12 @@ export default function App() {
                   </button>
                 </div>
               </section>
-            ) : !view || home ? (
+            ) : !view || home || scanHidden ? (
               <Start
-                busy={busy || bytes === null}
+                scanningMac={scanHidden}
+                busy={scanHidden ? stopping : busy || bytes === null}
                 onChoose={choose}
-                resume={view ? (showReceipt ? "receipt" : "results") : undefined}
+                resume={!scanHidden && view ? (showReceipt ? "receipt" : "results") : undefined}
                 onResume={() => {
                   restore.current = previous.current;
                   setHome(false);
@@ -924,6 +960,24 @@ export default function App() {
           onClose={() => setSidebar(false)}
         >
           <nav aria-label="Choose a source">{navigation}</nav>
+        </Sheet>
+      )}
+      {destination && (
+        <Sheet
+          title="Stop scanning your Mac?"
+          closeLabel="Keep Scanning"
+          onClose={() => setDestination(null)}
+          action={
+            <button className="primary" disabled={phase !== "Scanning"} onClick={() => {
+              pendingSwitch.current = destination;
+              setDestination(null);
+              void stop();
+            }}>
+              Stop and Continue
+            </button>
+          }
+        >
+          <p>To {destination === "folder" ? "scan a folder" : "review an app"}, stop the current scan. Its progress will be lost.</p>
         </Sheet>
       )}
       {confirm && bytes !== null && (

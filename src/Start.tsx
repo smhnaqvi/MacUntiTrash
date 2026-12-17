@@ -23,11 +23,13 @@ export default function Start({
   onChoose,
   resume,
   onResume,
+  scanningMac,
 }: {
   busy: boolean;
   onChoose: (source: Source, trigger: HTMLButtonElement) => void;
   resume?: string;
   onResume: () => void;
+  scanningMac?: boolean;
 }) {
   const [volume, setVolume] = useState<VolumeStats | null>(null);
   useEffect(() => {
@@ -53,7 +55,7 @@ export default function Start({
             <Icon name={icon} size={22} />
             <span className="row-copy">
               <strong>{name}</strong>
-              <small id={id + "-summary"}>{summary}</small>
+              <small id={id + "-summary"}>{scanningMac && id === "mac" ? "Scanning your Mac. View progress." : summary}</small>
             </span>
             <Icon name="right" size={14} />
           </button>

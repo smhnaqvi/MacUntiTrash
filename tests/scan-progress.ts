@@ -3,12 +3,14 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
 if ("__TAURI_INTERNALS__" in window) throw Error("Standalone browser only");
+let mode = "";
 let request = "",
   rejectScan: (reason: string) => void;
 mockIPC(
   async (cmd, args) => {
     if (cmd === "startup_volume") return null;
     if (cmd === "run_scan") {
+      mode = (args as { mode: string }).mode;
       request = (args as { request: string }).request;
       return new Promise((_, reject) => {
         rejectScan = reject;
@@ -154,6 +156,31 @@ async function run() {
     () => field(".scan-volume dd") === "Unavailable",
     "Unavailable capacity missing",
   );
+  const activeRequest = request;
+  async function navigate(name: string) {
+    const target = () => [...document.querySelectorAll<HTMLButtonElement>(
+      'nav [aria-label="' + name + '"]',
+    )].find((button) => button.offsetWidth && !button.disabled);
+    if (!target()) find(".sidebar-toggle")!.click();
+    await waitFor(() => !!target(), "Navigation locked: " + name);
+    target()!.click();
+  }
+  await navigate("Start");
+  await waitFor(() => !!find("#scan-title"), "Cannot leave Mac scan");
+  await emit("scan-progress", { ...event, request, examined: 123 });
+  find('.choice[aria-label="Scan Mac"]')!.click();
+  await waitFor(() => field(".scan-metrics dd") === "123", "Progress lost");
+  assert(request === activeRequest, "Started duplicate scan");
+  await navigate("Review an App");
+  await waitFor(() => !!find("dialog .actions .primary"), "Missing switch prompt");
+  find("dialog .actions button")!.click();
+  await waitFor(() => !find("dialog"), "Cannot keep scanning");
+  assert(request === activeRequest && field("h1") === "Scanning Mac…", "Scan interrupted");
+  await navigate("Scan a Folder");
+  await waitFor(() => !!find("dialog .actions .primary"), "Missing folder prompt");
+  find("dialog .actions .primary")!.click();
+  await waitFor(() => mode === "folder" && request !== activeRequest, "Switch failed");
+
 }
 const result = document.querySelector("output")!;
 run()

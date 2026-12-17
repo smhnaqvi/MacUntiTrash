@@ -17,6 +17,7 @@ export interface ProgressEvent {
 interface Props {
   source: Source;
   startup: boolean;
+  hidden: boolean;
   active: boolean;
   stopping: boolean;
   volume: VolumeStats | null;
@@ -27,6 +28,7 @@ interface Props {
 export default function ScanProgress({
   source,
   startup,
+  hidden,
   active,
   stopping,
   volume,
@@ -36,7 +38,7 @@ export default function ScanProgress({
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     title.current?.focus({ preventScroll: true });
-  }, []);
+  }, [hidden]);
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     if (!active) return;
@@ -47,6 +49,7 @@ export default function ScanProgress({
     );
     return () => clearInterval(timer);
   }, [active]);
+  if (hidden) return null;
   const heading = stopping
     ? "Canceling scan…"
     : !active
