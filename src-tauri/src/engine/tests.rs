@@ -766,3 +766,65 @@ fn finder_location_is_limited_to_the_current_folder_identity() {
     fs::create_dir(&child).unwrap();
     assert!(!view.current_location(&child));
 }
+
+#[test]
+fn scoped_mac_scan_never_visits_siblings_or_allows_up_outside_scope() {
+    let temp = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("sg-access-{}", std::process::id()));
+    let chosen = temp.join("chosen");
+    let child = chosen.join("child");
+    let other = temp.join("other");
+    fs::create_dir(&temp).unwrap();
+    fs::create_dir_all(&child).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(child.join("example"), b"fixture").unwrap();
+    symlink(&other, chosen.join("link")).unwrap();
+    let access = Access::custom(vec![chosen.clone(), child.clone(), chosen.clone()]).unwrap();
+    assert_eq!(access.roots().unwrap(), vec![chosen.clone()]);
+    assert!(Access::custom(vec![chosen.join("link")]).is_err());
+    assert!(Access::custom(vec![]).is_err());
+    assert!(Access::custom(vec!["/".into()]).is_err());
+    assert!(Access::parse(None, vec![]).is_err());
+    assert!(Access::Limited.check(&temp).is_err());
+    let cancel = AtomicBool::new(false);
+    let mut visited = vec![];
+    let root = Path::new("/");
+    let view = View::browse_scoped(
+        root,
+        root,
+        &cancel,
+        &mut |event| {
+            if let Visit::Folder(folder) = event {
+                visited.push(folder.to_owned());
+            }
+        },
+        access,
+    )
+    .unwrap();
+    assert!(visited.contains(&child));
+    assert!(!visited.contains(&other));
+    assert_eq!(view.entries.len(), 1);
+    assert!(!view.entries[&chosen].selectable);
+    let sub = view.navigate(&chosen, &cancel).unwrap();
+    assert!(sub.navigate(&temp, &cancel).is_err());
+    assert!(sub.navigate(&other, &cancel).is_err());
+    assert_eq!(sub.navigate(root, &cancel).unwrap().entries.len(), 1);
+    let missing = temp.join("missing");
+    let incremental = temp.join("target/debug/incremental");
+    fs::create_dir_all(&incremental).unwrap();
+    fs::create_dir(temp.join("target/debug/.fingerprint")).unwrap();
+    fs::write(temp.join("Cargo.toml"), "").unwrap();
+    fs::write(temp.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+    assert!(build_output(&incremental, root));
+    let limited = Access::parse(Some("custom"), vec![incremental.clone(), missing.clone(), chosen.join("link")]).unwrap();
+    let partial = View::browse_scoped(root, root, &cancel, &mut |_| {}, limited).unwrap();
+    assert!(partial.entries[&incremental].kind == Kind::Folder);
+    assert_eq!(partial.entries.len(), 1);
+    assert_eq!(partial.skipped, 2);
+    assert!(partial.unavailable_roots.contains(&missing));
+    assert!(partial.unavailable_roots.contains(&chosen.join("link")));
+    assert!(Access::parse(Some("custom"), vec![temp.join("../escape")]).is_err());
+    fs::remove_dir_all(temp).unwrap();
+}

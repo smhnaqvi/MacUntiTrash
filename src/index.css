@@ -192,3 +192,16 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 .sheet-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: rgb(25 22 17 / .33); }
 .sheet-backdrop .sheet { position: static; }
 .scan-metrics.local-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.access-sheet .sheet-content { grid-auto-rows: max-content; }
+.access-options { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.access-options label, .access-path { display: flex; align-items: center; gap: 10px; }
+.access-options label { padding: 10px 12px; background: var(--panel); cursor: pointer; }
+.access-options label + label { border-top: 1px solid var(--line); }
+.access-options label:has(:checked) { background: var(--select); }
+.access-options input { accent-color: var(--accent); flex: none; }
+.access-options small { display: block; color: var(--muted); }
+.access-path { justify-content: space-between; }
+.access-path small { display: block; }
+.access-path > div { min-width: 0; overflow-wrap: anywhere; }
+.access-gear { width: 18px; font-size: 17px; line-height: 1; text-align: center; }

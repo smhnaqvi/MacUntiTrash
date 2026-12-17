@@ -283,6 +283,8 @@ export default function Results({
   const rows = sorted.slice(visiblePage * PAGE, (visiblePage + 1) * PAGE);
   const selected = view.rows.find((row) => row.path === inspected) ?? rows[0];
   const total = view.rows.reduce((sum, row) => sum + row.bytes, 0);
+  const up = view.scanRoots?.includes(view.folder) ? "/" : parent(view.folder);
+  const upName = up === "/" && view.scanRoots ? "Storage overview" : basename(up);
   const overview = view.root === "/" && view.folder === "/";
   const folder = basename(view.folder);
   const omitted = [...new Set(view.omitted)].filter(
@@ -500,10 +502,10 @@ export default function Results({
       <div className="result-context">
         {!view.app && !overview && view.folder !== view.root && (
           <button
-            aria-label={"Up to " + basename(parent(view.folder))}
-            onClick={() => onBrowse(parent(view.folder))}
+            aria-label={"Up to " + upName}
+            onClick={() => onBrowse(up)}
           >
-            ‹ {basename(parent(view.folder))}
+            ‹ {upName}
           </button>
         )}
         {(!view.app || view.bundlePresent) && (
@@ -591,7 +593,7 @@ export default function Results({
       ) : overview ? (
         <>
           <p className="scan-summary">
-            Scan complete · Read-only
+            Scan complete · Read-only{view.accessLabel && " · " + view.accessLabel}
             {view.scanSummary &&
               " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
           </p>
@@ -635,6 +637,7 @@ export default function Results({
                   <Icon name={rowIcon(row)} size={19} />
                   <span className="row-copy">
                     <strong dir="auto">{row.name}</strong>
+                    {view.scanRoots && <small dir="auto">{row.path}</small>}
                     {skips > 0 && <small>Partial scan</small>}
                   </span>
                   {total > 0 && !unavailable && <ShareMeter bytes={row.bytes} total={total} />}

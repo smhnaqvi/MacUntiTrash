@@ -278,6 +278,7 @@ async function hold(path: string) {
   return resolve;
 }
 async function run() {
+  localStorage.setItem(accessKey, JSON.stringify({ mode: "limited" }));
   await import("../src/main");
   const mac = await until(
     () =>
@@ -950,6 +951,8 @@ async function run() {
     "Identity mismatch retained the stale type return");
 }
 const output = document.querySelector("output")!;
+const accessKey = "spaceglance.scanAccess.v1";
+const oldAccess = localStorage.getItem(accessKey);
 run()
   .then(() => {
     output.value = "PASS";
@@ -958,5 +961,7 @@ run()
     output.value = "FAIL " + error;
   })
   .finally(() => {
+    if (oldAccess === null) localStorage.removeItem(accessKey);
+    else localStorage.setItem(accessKey, oldAccess);
     output.hidden = false;
   });

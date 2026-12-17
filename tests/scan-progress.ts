@@ -57,6 +57,7 @@ const bounds = () =>
     return [x, y, width, height];
   });
 async function run() {
+  localStorage.setItem(accessKey, JSON.stringify({ mode: "limited" }));
   await import("../src/main");
   await waitFor(() => !!find(".choice"), "Start missing");
   find('.choice[aria-label="Scan a Folder"]')!.click();
@@ -183,11 +184,15 @@ async function run() {
 
 }
 const result = document.querySelector("output")!;
+const accessKey = "spaceglance.scanAccess.v1";
+const oldAccess = localStorage.getItem(accessKey);
 run()
   .then(
     () => (result.value = "PASS"),
     (error) => (result.value = "FAIL " + error),
   )
   .finally(() => {
+    if (oldAccess === null) localStorage.removeItem(accessKey);
+    else localStorage.setItem(accessKey, oldAccess);
     result.hidden = false;
   });

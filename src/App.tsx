@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Results from "./Results";
+import ScanAccess, { readAccess } from "./ScanAccess";
 import ScanProgress from "./ScanProgress";
 import type { ProgressEvent } from "./ScanProgress";
 import Start, { sources } from "./Start";
@@ -153,6 +154,9 @@ export default function App() {
   const backVisit = backTrail[backTrail.length - 1];
   const [reloadFolder, setReloadFolder] = useState<FolderIntent | null>(null);
   const reloadButton = useRef<HTMLButtonElement>(null);
+  const [access, setAccess] = useState(readAccess);
+  const scannedAccess = useRef(access);
+  const [settings, setSettings] = useState<"first" | "edit" | null>(null);
   const [sidebar, setSidebar] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const lastResultFocus = useRef<HTMLElement | null>(null);
@@ -229,6 +233,9 @@ export default function App() {
   }, [reloadFolder]);
 
   useEffect(() => {
+    const preferences = listen("scan-settings", () => {
+      if (!document.querySelector("dialog[open]")) setSettings("edit");
+    });
     const listener = listen<{ request: string; volume: VolumeStats | null }>(
       "scan-started",
       ({ payload }) => {
@@ -241,6 +248,7 @@ export default function App() {
       if (request.current === payload.request) setProgress(payload);
     });
     return () => {
+      void preferences.then((dispose) => dispose());
       void listener.then((dispose) => dispose());
       void updates.then((dispose) => dispose());
     };
@@ -476,8 +484,28 @@ export default function App() {
     }
   }, [busy]);
 
-  function scan(mode: Mode, path?: string, trigger?: HTMLButtonElement) {
+  // Do not let refresh or cached navigation reuse a previous, broader policy.
+  useLayoutEffect(() => {
+    if (busy || view?.root !== "/" || scannedAccess.current === access) return;
+    cancelFolder();
+    setView(null);
+    setHome(true);
+    setTypes(null);
+    setBackTrail([]);
+    setTypeOrigins([]);
+    setReloadFolder(null);
+    setMessage("Scan Mac again to use your new access settings.");
+    history.current.clear();
+    previous.current = null;
+  }, [access, busy, view]);
+
+  function scan(mode: Mode, path?: string, trigger?: HTMLButtonElement, preference = access) {
     if (inFlight.current) return;
+    const policy = mode === "mac" ? preference : null;
+    if (mode === "mac" && !policy) {
+      setSettings("first");
+      return;
+    }
     cancelFolder();
     setStartupScan(
       mode === "mac" || (mode === "refresh" && view?.folder === "/"),
@@ -503,6 +531,8 @@ export default function App() {
         request.current = String(++serial.current);
         const next = await invoke<View | null>("run_scan", {
           mode,
+          access: policy?.mode,
+          folders: policy?.folders,
           path: path ?? null,
           request: request.current,
           session: view?.session ?? 0,
@@ -516,6 +546,7 @@ export default function App() {
               shell.current?.querySelector<HTMLButtonElement>(".sidebar-toggle") ?? null;
           return;
         }
+        if (mode === "mac") scannedAccess.current = policy;
         if (stayOnStart.current) previous.current = null;
         setHome(stayOnStart.current);
         setShowReceipt(false);
@@ -700,21 +731,27 @@ export default function App() {
       );
     } else scan(id, undefined, trigger);
   }
-  const navigation = sources.map((item) => (
-    <button
-      key={item.id}
-      className="source-button"
-      data-source={item.id}
-      title={item.name}
-      aria-label={item.name}
-      aria-current={source === item.id ? "page" : undefined}
-      disabled={(busy && !canNavigate) || (bytes === null && item.id !== "start")}
-      onClick={(event) => choose(item.id, event.currentTarget)}
-    >
-      <Icon name={item.icon} size={18} />
-      <span>{item.name}</span>
+  const navigation = <>
+    {sources.map((item) => (
+      <button
+        key={item.id}
+        className="source-button"
+        data-source={item.id}
+        title={item.name}
+        aria-label={item.name}
+        aria-current={source === item.id ? "page" : undefined}
+        disabled={(busy && !canNavigate) || (bytes === null && item.id !== "start")}
+        onClick={(event) => choose(item.id, event.currentTarget)}
+      >
+        <Icon name={item.icon} size={18} />
+        <span>{item.name}</span>
+      </button>
+    ))}
+    <button className="source-button" aria-label="Settings" title="Settings"
+      onClick={() => { setSidebar(false); setSettings("edit"); }}>
+      <b aria-hidden="true" className="access-gear">⚙︎</b><span>Settings</span>
     </button>
-  ));
+  </>;
   const showingResults = view && !home && !scanning && !showReceipt;
   return (
     <>
@@ -824,6 +861,12 @@ export default function App() {
                   >
                     View transfer receipt
                   </button>
+                )}
+                {!!view.unavailableRoots?.length && (
+                  <div className="notice" role="status">
+                    Some custom folders are unavailable. Choose them again to restore access.{" "}
+                    <button onClick={() => setSettings("edit")}>Review Folders…</button>
+                  </div>
                 )}
                 <Results
                   key={view.session}
@@ -953,6 +996,14 @@ export default function App() {
           )}
         </div>
       </div>
+      {settings && (
+        <ScanAccess unavailable={view?.unavailableRoots ?? []} first={settings === "first"} onClose={() => setSettings(null)}
+          onSave={(next) => {
+            setSettings(null);
+            if (JSON.stringify(next) !== JSON.stringify(access)) setAccess(next);
+            if (settings === "first") scan("mac", undefined, undefined, next);
+          }} />
+      )}
       {sidebar && (
         <Sheet
           title="Go to a source"

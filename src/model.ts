@@ -32,6 +32,9 @@ export interface FileTypesPosition {
 export interface View {
   session: number;
   root: string;
+  unavailableRoots?: string[];
+  scanRoots?: string[] | null;
+  accessLabel?: string;
   folder: string;
   app: string | null;
   appIcon?: string;

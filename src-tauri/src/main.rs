@@ -1,6 +1,6 @@
 mod engine;
 mod navigation;
-use engine::{View, Visit};
+use engine::{Access, View, Visit};
 use navigation::{Navigation, Preparation};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -168,6 +168,38 @@ fn navigation_trace(event: &str, request: u64, walked: usize, entries: u64, dire
 }
 
 #[tauri::command]
+fn open_disk_access() -> Result<(), String> {
+    Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        .status()
+        .ok()
+        .filter(|status| status.success())
+        .map(|_| ())
+        .ok_or_else(|| "Open System Settings → Privacy & Security → Full Disk Access.".into())
+}
+
+#[tauri::command]
+async fn choose_scan_folders(app: AppHandle) -> Result<Option<Vec<PathBuf>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(files) = app
+            .dialog()
+            .file()
+            .set_title("Choose folders for Scan Mac")
+            .blocking_pick_folders()
+        else {
+            return Ok(None);
+        };
+        let paths = files
+            .into_iter()
+            .map(|file| file.into_path().map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Access::custom(paths)?.roots())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn run_scan(
     app: AppHandle,
     mode: String,
@@ -175,6 +207,8 @@ async fn run_scan(
     path: Option<PathBuf>,
     request: String,
     preserve: Option<Vec<PathBuf>>,
+    access: Option<String>,
+    folders: Option<Vec<PathBuf>>,
 ) -> Result<Option<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let trace_id = request.parse().unwrap_or_default();
@@ -218,6 +252,9 @@ async fn run_scan(
                         return Err("Choose the original item.".into());
                     }
                     let picked = picked.canonicalize().map_err(|e| e.to_string())?;
+                    if picked == Path::new("/") {
+                        return Err("Use Scan Mac to choose startup disk access.".into());
+                    }
                     Some(picked)
                 }
                 _ => None,
@@ -258,7 +295,8 @@ async fn run_scan(
             let mut view = match (mode.as_str(), selected) {
                 ("mac", None) => {
                     let root = Path::new("/");
-                    View::browse_with_progress(root, root, &cancel, &mut report)?
+                    let policy = Access::parse(access.as_deref(), folders.unwrap_or_default())?;
+                    View::browse_scoped(root, root, &cancel, &mut report, policy)?
                 }
                 ("folder", Some(p)) => View::browse_with_progress(&p, &p, &cancel, &mut report)?,
                 ("app", Some(p)) => View::application(&p, None, &cancel)?,
@@ -352,7 +390,7 @@ async fn prepare_folder(
 ) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
-        let (root, cancel) = {
+        let (root, access, cancel) = {
             let mut slot = state.view.lock().unwrap();
             let current = checked(&mut slot, session)?;
             let cancel = match state.navigation.lock().unwrap().begin(
@@ -368,20 +406,26 @@ async fn prepare_folder(
                 }
                 Preparation::Load(cancel) => cancel,
             };
-            (current.root.clone(), cancel)
+            (current.root.clone(), current.access.clone(), cancel)
         };
         let trace = cfg!(debug_assertions) && std::env::var_os("SPACEGLANCE_NAV_TRACE").is_some();
         let mut entries = 0;
         let mut directories = 0;
-        let next = View::browse_with_progress(&root, &path, &cancel, &mut |event| {
-            if trace {
-                match event {
-                    Visit::Entry(_) => entries += 1,
-                    Visit::Folder(_) => directories += 1,
-                    _ => {}
+        let next = View::browse_scoped(
+            &root,
+            &path,
+            &cancel,
+            &mut |event| {
+                if trace {
+                    match event {
+                        Visit::Entry(_) => entries += 1,
+                        Visit::Folder(_) => directories += 1,
+                        _ => {}
+                    }
                 }
-            }
-        });
+            },
+            access,
+        );
         navigation_trace("cache_miss", request, 1, entries, directories);
         let next = next?;
         let mut slot = state.view.lock().unwrap();
@@ -514,11 +558,23 @@ fn main() {
                     MenuItem::with_id(app, "about", "About SpaceGlance", true, None::<&str>)?;
                 application.remove_at(0)?;
                 application.prepend(&about)?;
+                application.insert(
+                    &MenuItem::with_id(
+                        app,
+                        "scan-settings",
+                        "Settings…",
+                        true,
+                        Some("CmdOrCtrl+,"),
+                    )?,
+                    1,
+                )?;
             }
             Ok(menu)
         })
         .on_menu_event(|app, event| {
-            if event.id() == "about" {
+            if event.id() == "scan-settings" {
+                let _ = app.emit("scan-settings", ());
+            } else if event.id() == "about" {
                 // SAFETY: AppKit requires the main thread.
                 let _ = app.run_on_main_thread(|| unsafe { sg_show_about() });
             }
@@ -526,6 +582,8 @@ fn main() {
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![
             startup_volume,
+            open_disk_access,
+            choose_scan_folders,
             run_scan,
             validate_type_item,
             prepare_folder,

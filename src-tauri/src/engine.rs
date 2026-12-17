@@ -1,3 +1,5 @@
+mod access;
+pub use access::Access;
 mod file_types;
 use file_types::{Category, FileIndex};
 use serde_json::{json, Value};
@@ -340,6 +342,8 @@ pub struct View {
     pub links: usize,
     pub note: String,
     pub volume_snapshot: Option<Value>,
+    pub access: Access,
+    unavailable_roots: Vec<PathBuf>,
     pub startup_scan: Option<Value>,
     file_types: Option<Vec<Category>>,
 }
@@ -445,6 +449,8 @@ impl View {
             links: 0,
             note: String::new(),
             volume_snapshot: None,
+            access: Access::Full,
+            unavailable_roots: Vec::new(),
             startup_scan: None,
             file_types: None,
         })
@@ -510,6 +516,17 @@ impl View {
         cancel: &AtomicBool,
         report: &mut dyn FnMut(Visit<'_>),
     ) -> Result<Self, String> {
+        Self::browse_scoped(root, folder, cancel, report, Access::Full)
+    }
+
+    pub fn browse_scoped(
+        root: &Path,
+        folder: &Path,
+        cancel: &AtomicBool,
+        report: &mut dyn FnMut(Visit<'_>),
+        access: Access,
+    ) -> Result<Self, String> {
+        access.check(folder)?;
         if !folder.starts_with(root) || within_package(folder) {
             return Err("Choose a folder outside a package.".into());
         }
@@ -520,24 +537,38 @@ impl View {
                 .ok()
                 .map(|m| m.dev()),
         });
-        if startup.is_some() {
+        if let Some(disk) = &startup {
+            if !disk.allows(folder, view.folder_id.0) {
+                return Err("Choose a folder on the startup disk.".into());
+            }
             view.note =
                 "Startup disk scan. Choose a specific folder to review items for Trash.".into();
         }
         let protected =
             protected(folder) || folder.components().any(|c| c.as_os_str() == "Library");
-        let items = fs::read_dir(folder).map_err(|e| e.to_string())?;
+        view.access = access;
         report(Visit::Folder(folder));
         let startup_root = startup.is_some() && folder == root;
+        // A scoped overview starts at the selected roots. Never enumerate their siblings.
         let mut items_in_order = Vec::new();
-        for item in items {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Scan stopped.".into());
+        if let Some(paths) = view.access.roots().filter(|_| startup_root) {
+            for path in paths {
+                items_in_order.push(Ok((path, false)));
             }
-            items_in_order.push(item);
+        } else {
+            for item in fs::read_dir(folder).map_err(|e| e.to_string())? {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Scan stopped.".into());
+                }
+                items_in_order.push(item.map(|entry| {
+                    (
+                        entry.path(),
+                        entry.file_type().is_ok_and(|t| t.is_symlink()),
+                    )
+                }));
+            }
         }
-        // Give hard-linked files consistent attribution across repeat scans.
-        items_in_order.sort_by_cached_key(|item| item.as_ref().ok().map(fs::DirEntry::file_name));
+        items_in_order.sort_by(|a, b| a.as_ref().ok().cmp(&b.as_ref().ok()));
         let total = startup_root.then_some(items_in_order.len());
         let mut index = FileIndex::default();
         for (handled, item) in items_in_order.into_iter().enumerate() {
@@ -552,40 +583,43 @@ impl View {
                 });
             }
             report(Visit::Entry(folder));
-            let Ok(item) = item else {
+            let Ok((path, linked)) = item else {
                 report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, folder);
                 continue;
             };
-            let path = item.path();
             if path.to_str().is_none() {
                 report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, folder);
                 continue;
             }
-            if item.file_type().is_ok_and(|t| t.is_symlink()) {
+            if linked {
                 report(Visit::Skipped);
                 view.links += 1;
                 continue;
             }
-            let Ok(m) = local(&path) else {
+            let scoped_root = startup_root && !matches!(view.access, Access::Full);
+            // Saved paths may now be mount points. Check device before opening a directory.
+            let metadata = local(&path).ok().filter(|m| {
+                startup.as_ref().map_or(m.dev() == view.folder_id.0, |disk| {
+                    disk.allows(&path, m.dev())
+                })
+            });
+            let Some(m) = metadata.filter(|_| {
+                !scoped_root || (view.access.check(&path).is_ok()
+                    && !within_package(&path)
+                    && fs::read_dir(&path).is_ok())
+            }) else {
+                if scoped_root && matches!(view.access, Access::Custom(_)) {
+                    view.unavailable_roots.push(path.clone());
+                }
                 report(Visit::Skipped);
                 record_skip(&mut view.skipped, &mut view.omitted, &path);
                 continue;
             };
-            if !startup
-                .as_ref()
-                .map_or(m.dev() == view.folder_id.0, |disk| {
-                    disk.allows(&path, m.dev())
-                })
-            {
-                report(Visit::Skipped);
-                record_skip(&mut view.skipped, &mut view.omitted, &path);
-                continue;
-            }
             let kind = if m.is_dir() && package(&path) {
                 Kind::Package
-            } else if m.is_dir() && !protected && build_output(&path, root) {
+            } else if startup.is_none() && m.is_dir() && !protected && build_output(&path, root) {
                 Kind::Build
             } else if m.is_dir() {
                 Kind::Folder
@@ -638,9 +672,10 @@ impl View {
         report: &mut dyn FnMut(Visit<'_>),
     ) -> Result<Self, String> {
         self.check_destination(path)?;
-        Self::browse_with_progress(&self.root, path, cancel, report)
+        Self::browse_scoped(&self.root, path, cancel, report, self.access.clone())
     }
     pub fn check_destination(&self, path: &Path) -> Result<(), String> {
+        self.access.check(path)?;
         if self.app_id.is_some()
             || key(&local(&self.root)?) != self.root_id
             || key(&local(&self.folder)?) != self.folder_id
@@ -692,6 +727,7 @@ impl View {
                 .is_some_and(|entry| local(item).is_ok_and(|m| key(&m) == entry.identity))
     }
     pub fn check_type_destination(&self, folder: &Path, item: &Path) -> Result<(), String> {
+        self.access.check(folder)?;
         if self.app_id.is_some()
             || !self.current_folder_identity()
             || key(&local(&self.root)?) != self.root_id
@@ -810,7 +846,7 @@ impl View {
             .file_types
             .as_ref()
             .map(|categories| categories.iter().map(Category::output).collect::<Vec<_>>());
-        json!({"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":rows,"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note,"fileTypes":file_types})
+        json!({"unavailableRoots":self.unavailable_roots,"accessLabel":self.access.label(),"scanRoots":self.access.roots(),"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":rows,"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note,"fileTypes":file_types})
     }
     pub fn known(&self, path: &Path) -> bool {
         self.entries.contains_key(path)
