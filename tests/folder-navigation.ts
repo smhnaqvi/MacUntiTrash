@@ -152,6 +152,8 @@ mockIPC(
     const args = payload as Args;
     calls.push({ cmd, args });
     switch (cmd) {
+      case "startup_volume":
+        return { total: 102400, used: 51200, available: 40960 };
       case "run_scan":
         if (args.mode === "mac") current = root = "/";
         else if (args.mode === "folder") current = root = "/Fixture";
@@ -284,6 +286,8 @@ async function run() {
       ),
     "Missing Scan Mac",
   );
+  await until(() => document.querySelector(".start [role=meter]")?.getAttribute("aria-valuenow") === "51200", "Start capacity missing");
+  assert(!scans().length, "Start traversed the disk");
   mac.click();
   await at("Storage overview");
   for (const [name, storage, coverage] of [
@@ -372,6 +376,20 @@ async function run() {
   )!;
   checkbox.click();
   await until(() => checkbox.checked, "Check not retained");
+  const beforeStart = calls.length;
+  const workspace = document.querySelector("main")!;
+  workspace.scrollTop = 42;
+  const top = workspace.scrollTop;
+  if (!button("Start")) await click("Sidebar");
+  await click("Start");
+  await click("Return to results");
+  await at("Albums");
+  assert(
+    document.querySelector('input[aria-label="Check /Fixture/Albums/Notes.txt"]:checked') &&
+      workspace.scrollTop === top &&
+      !calls.slice(beforeStart).some(({cmd}) => ["run_scan", "prepare_folder", "activate_folder"].includes(cmd)),
+    "Start lost position, selection or triggered traversal",
+  );
   await click("Allocated size");
   await back("Fixture");
   await at("Fixture");

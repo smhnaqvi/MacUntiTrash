@@ -153,6 +153,8 @@ export default function App() {
   const [reloadFolder, setReloadFolder] = useState<FolderIntent | null>(null);
   const reloadButton = useRef<HTMLButtonElement>(null);
   const [sidebar, setSidebar] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const previous = useRef<Position | "receipt" | null>(null);
   const [home, setHome] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
   const [ascending, setAscending] = useState(false);
@@ -242,7 +244,7 @@ export default function App() {
     }
   }, [confirm]);
   useLayoutEffect(() => {
-    if (!view || !main.current) return;
+    if (!view || !main.current || home) return;
     const position = restore.current;
     restore.current = null;
     const row =
@@ -266,7 +268,7 @@ export default function App() {
     if (position && position !== "receipt" && position.reveal) {
       focus?.scrollIntoView({ block: "nearest" });
     }
-  }, [view]);
+  }, [view, home]);
 
   async function act(label: string, operation: () => Promise<void>) {
     if (inFlight.current) return;
@@ -599,6 +601,9 @@ export default function App() {
     cancelFolder();
     setSidebar(false);
     if (id === "start") {
+      if (!home && view) {
+        previous.current = showReceipt ? "receipt" : capturePosition(view.folder);
+      }
       setHome(true);
       setReloadFolder(null);
       setMessage("");
@@ -611,18 +616,20 @@ export default function App() {
     <button
       key={item.id}
       className="source-button"
+      title={item.name}
+      aria-label={item.name}
       aria-current={source === item.id ? "page" : undefined}
       disabled={busy}
       onClick={() => choose(item.id)}
     >
       <Icon name={item.icon} size={18} />
-      {item.name}
+      <span>{item.name}</span>
     </button>
   ));
   const showingResults = view && !home && !scanning && !showReceipt;
   return (
     <>
-      <div ref={shell} className={isTauri() ? "shell native" : "shell"}>
+      <div ref={shell} className={`shell${isTauri() ? " native" : ""}${collapsed ? " collapsed" : ""}`}>
         <header className="toolbar">
           <button
             className="sidebar-toggle"
@@ -635,6 +642,11 @@ export default function App() {
           <strong>SpaceGlance</strong>
         </header>
         <nav className="sources" aria-label="Sources">
+          <button className="sidebar-collapse" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+            <Icon name="menu" size={16} />
+          </button>
           {navigation}
         </nav>
         <div
@@ -670,14 +682,15 @@ export default function App() {
                 </div>
               </section>
             ) : !view || home ? (
-              <>
-                <Start busy={busy} onChoose={choose} />
-                {view && (
-                  <button onClick={() => setHome(false)}>
-                    Return to {showReceipt ? "receipt" : "results"}
-                  </button>
-                )}
-              </>
+              <Start
+                busy={busy}
+                onChoose={choose}
+                resume={view ? (showReceipt ? "receipt" : "results") : undefined}
+                onResume={() => {
+                  restore.current = previous.current;
+                  setHome(false);
+                }}
+              />
             ) : showReceipt && receipt ? (
               <>
                 <TransferReceipt

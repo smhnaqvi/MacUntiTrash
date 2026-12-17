@@ -1,4 +1,8 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import Icon from "./Icon";
+import { StartupVolume } from "./StorageBars";
+import type { VolumeStats } from "./model";
 
 export const sources = [
   { id: "start", name: "Start", icon: "house" },
@@ -8,57 +12,54 @@ export const sources = [
 ] as const;
 export type Source = (typeof sources)[number]["id"];
 
+const choices = [
+  { ...sources[1], summary: "Read-only overview of accessible locations on this Mac." },
+  { ...sources[2], summary: "Compare folders and file types in a location you choose." },
+  { ...sources[3], summary: "Inspect an app and check its Library data separately." },
+];
+
 export default function Start({
   busy,
   onChoose,
+  resume,
+  onResume,
 }: {
   busy: boolean;
   onChoose: (source: Source) => void;
+  resume?: string;
+  onResume: () => void;
 }) {
-  const choices = [
-    {
-      ...sources[2],
-      action: "Choose Folder…",
-      summary: "Choose a folder and see what takes up space inside it.",
-    },
-    {
-      ...sources[1],
-      action: "Start Scan",
-      summary: "Explore storage in a read-only scan of accessible locations.",
-    },
-    {
-      ...sources[3],
-      action: "Review App",
-      summary:
-        "Inspect an app bundle and optionally choose its Library separately.",
-    },
-  ];
+  const [volume, setVolume] = useState<VolumeStats | null>(null);
+  useEffect(() => {
+    let current = true;
+    void invoke<VolumeStats | null>("startup_volume").then((snapshot) => {
+      if (current && snapshot && snapshot.total > 0) setVolume(snapshot);
+    }).catch(() => { /* Capacity is optional. Scans remain available. */ });
+    return () => { current = false; };
+  }, []);
+
   return (
     <section className="start" aria-labelledby="scan-title">
-      <h1 id="scan-title" tabIndex={-1}>
-        What would you like to inspect?
-      </h1>
-      <p>
-        SpaceGlance reads the locations you choose or can access. Nothing moves
-        without review.
-      </p>
-      {choices.map(({ id, name, icon, action, summary }) => (
-        <div className="choice-line" key={id}>
-          <button
-            className="choice"
-            disabled={busy}
-            onClick={() => onChoose(id)}
-          >
-            <Icon name={icon} size={19} />
+      <header>
+        <h1 id="scan-title" tabIndex={-1}>Storage</h1>
+        {resume && <button disabled={busy} onClick={onResume}>Return to {resume}</button>}
+      </header>
+      <StartupVolume volume={volume} />
+      <div className="choices">
+        {choices.map(({ id, name, icon, summary }) => (
+          <button key={id} className="choice" disabled={busy}
+            onClick={() => onChoose(id)} aria-describedby={id + "-summary"}
+            aria-label={name}>
+            <Icon name={icon} size={22} />
             <span className="row-copy">
               <strong>{name}</strong>
-              <small>{summary}</small>
+              <small id={id + "-summary"}>{summary}</small>
             </span>
-            <span className="action-label">{action}</span>
-            <Icon name="right" size={15} />
+            <Icon name="right" size={14} />
           </button>
-        </div>
-      ))}
+        ))}
+      </div>
+      <small>Nothing moves to Trash without your confirmation.</small>
     </section>
   );
 }

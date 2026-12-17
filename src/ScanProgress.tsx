@@ -39,14 +39,14 @@ export default function ScanProgress({
   }, []);
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
-    if (!active || !startup) return;
+    if (!active) return;
     const start = performance.now();
     const timer = window.setInterval(
       () => setSeconds(Math.floor((performance.now() - start) / 1000)),
       1000,
     );
     return () => clearInterval(timer);
-  }, [active, startup]);
+  }, [active]);
   const heading = stopping
     ? "Canceling scan…"
     : !active
@@ -75,16 +75,16 @@ export default function ScanProgress({
         <p>
           {startup
             ? "Startup disk · Read-only"
-            : "Checking accessible locations"}
+            : source === "app" ? "Checking application data" : "Checking accessible locations"}
         </p>
       </header>
       {startup && <StartupVolume volume={volume} preparing={!active} />}
-      <div>
+      {source !== "app" && <div>
         <p>Current folder</p>
         <div className="scan-area" dir="auto" title={path}>
           {path || "Waiting for a location…"}
         </div>
-      </div>
+      </div>}
       {startup ? (
         <LocationProgress
           handled={progress?.handled ?? 0}
@@ -97,28 +97,32 @@ export default function ScanProgress({
           aria-label="Scan in progress"
         />
       )}
-      {startup && (
-        <dl className="scan-metrics" aria-label="Scan activity">
-          <div>
-            <dt>Entries examined</dt>
-            <dd>{(progress?.examined ?? 0).toLocaleString("en-US")}</dd>
-          </div>
-          <div>
-            <dt>Allocated in files</dt>
-            <dd>
-              {progress?.allocated != null ? size(progress.allocated) : "—"}
-            </dd>
-          </div>
-          <div>
-            <dt>Skipped</dt>
-            <dd>{(progress?.skipped ?? 0).toLocaleString("en-US")}</dd>
-          </div>
-          <div>
-            <dt>Elapsed</dt>
-            <dd>{elapsedTime(seconds)}</dd>
-          </div>
-        </dl>
-      )}
+      <dl className={startup ? "scan-metrics" : "scan-metrics local-metrics"} aria-label="Scan activity">
+        {source !== "app" && (
+          <>
+            <div>
+              <dt>Entries examined</dt>
+              <dd>{(progress?.examined ?? 0).toLocaleString("en-US")}</dd>
+            </div>
+            {startup && (
+              <div>
+                <dt>Allocated in files</dt>
+                <dd>
+                  {progress?.allocated != null ? size(progress.allocated) : "—"}
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt>Skipped</dt>
+              <dd>{(progress?.skipped ?? 0).toLocaleString("en-US")}</dd>
+            </div>
+          </>
+        )}
+        <div>
+          <dt>Elapsed</dt>
+          <dd>{elapsedTime(seconds)}</dd>
+        </div>
+      </dl>
       <div className="scan-actions">
         <small>
           Time remaining is unknown during discovery.

@@ -7,6 +7,7 @@ let request = "",
   rejectScan: (reason: string) => void;
 mockIPC(
   async (cmd, args) => {
+    if (cmd === "startup_volume") return null;
     if (cmd === "run_scan") {
       request = (args as { request: string }).request;
       return new Promise((_, reject) => {
