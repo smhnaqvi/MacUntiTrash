@@ -510,6 +510,20 @@ async function run() {
   );
   assert(scans().length === scanCount, "File type navigation invoked a scan");
 
+  const beforeResume = calls.length;
+  const trigger = button("Sidebar") ?? button("Start")!;
+  trigger.focus();
+  if (trigger.textContent?.trim() === "Sidebar") await click("Sidebar");
+  await click("Start");
+  await click("Return to results");
+  await at("Fixture");
+  assert(
+    document.activeElement?.getAttribute("data-type-item") === item &&
+      document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2") &&
+      !calls.slice(beforeResume).some(({cmd}) => ["run_scan", "prepare_folder", "activate_folder"].includes(cmd)),
+    "Start lost File Types focus or reloaded the folder",
+  );
+
   // Same-folder opens validate the original file identity before changing the view.
   nestedFixture = true;
   await click("Folders");

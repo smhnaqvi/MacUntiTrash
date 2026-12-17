@@ -57,6 +57,9 @@ export default function ScanProgress({
           ? "Reviewing app…"
           : "Scanning folder…";
   const path = progress?.path;
+  // Rechecking a file can finish without emitting any traversal samples.
+  const metric = (value?: number) =>
+    value == null && !startup ? "—" : (value ?? 0).toLocaleString("en-US");
   return (
     <section
       className="scan-screen active-scan"
@@ -102,7 +105,7 @@ export default function ScanProgress({
           <>
             <div>
               <dt>Entries examined</dt>
-              <dd>{(progress?.examined ?? 0).toLocaleString("en-US")}</dd>
+              <dd>{metric(progress?.examined)}</dd>
             </div>
             {startup && (
               <div>
@@ -114,7 +117,7 @@ export default function ScanProgress({
             )}
             <div>
               <dt>Skipped</dt>
-              <dd>{(progress?.skipped ?? 0).toLocaleString("en-US")}</dd>
+              <dd>{metric(progress?.skipped)}</dd>
             </div>
           </>
         )}

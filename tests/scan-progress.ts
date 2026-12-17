@@ -57,11 +57,28 @@ const bounds = () =>
 async function run() {
   await import("../src/main");
   await waitFor(() => !!find(".choice"), "Start missing");
+  find('.choice[aria-label="Scan a Folder"]')!.click();
+  await waitFor(() => !!request, "Folder request missing");
+  const folderRequest = request;
+  await emit("scan-started", { request, volume: null });
+  await waitFor(() => field("h1") === "Scanning folder…", "Folder scan missing");
+  assert(field(".scan-metrics dd") === "—", "Unreported progress shown as zero");
+  await emit("scan-progress", { request, path: "/Fixture", examined: 0, skipped: 0 });
+  await waitFor(() => field(".scan-metrics dd") === "0", "Measured zero missing");
+  find(".scan-actions button")!.click();
+  await waitFor(() => field("h1") === "Scan canceled", "Folder cancel failed");
+  const start = () => [...document.querySelectorAll<HTMLButtonElement>(
+    'nav [aria-label="Start"]:enabled',
+  )].find((button) => button.offsetWidth > 0);
+  if (!start()) find(".sidebar-toggle")!.click();
+  await waitFor(() => !!start(), "Start action unavailable");
+  start()!.click();
+  await waitFor(() => !!find(".choice"), "Start did not reopen");
   const mac = [...document.querySelectorAll<HTMLButtonElement>(".choice")].find(
     (b) => b.textContent?.includes("Scan Mac"),
   )!;
   mac.click();
-  await waitFor(() => field("h1") === "Preparing scan…", "Preparing missing");
+  await waitFor(() => request !== folderRequest && field("h1") === "Preparing scan…", "Preparing missing");
   const before = bounds(),
     first = request;
   const volume = {

@@ -118,11 +118,19 @@ function AllocationMap({
   onInspect: (row: Row) => void;
 }) {
   // Native results are largest first. Keep each color tied to its path when the table sorts.
-  const positive = rows.filter((row) => row.bytes > 0);
-  const leading = positive.slice(0, 6);
-  const remainder = positive.slice(6);
-  const otherBytes = remainder.reduce((sum, row) => sum + row.bytes, 0);
-  const active = remainder.some((row) => row.path === selected) ? "" : selected;
+  const { leading, remainder, otherBytes } = useMemo(() => {
+    const positive = rows.filter((row) => row.bytes > 0);
+    const remainder = positive.slice(6);
+    return {
+      leading: positive.slice(0, 6),
+      remainder,
+      otherBytes: remainder.reduce((sum, row) => sum + row.bytes, 0),
+    };
+  }, [rows]);
+  const active = useMemo(
+    () => remainder.some((row) => row.path === selected) ? "" : selected,
+    [remainder, selected],
+  );
   const [more, setMore] = useState(false);
   const [hovered, setHovered] = useState<string | null>(null);
   const [page, setPage] = useState(0);

@@ -239,3 +239,6 @@ button.row-target { min-height: 25px; justify-content: start; min-width: 0; flex
   text-align: start;
 }
 .location-target span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Keep the parent folder visible when two bundles have the same name. */
+.app-results .location-target { max-width: 100%; }
+.app-results .location-target span { white-space: normal; overflow-wrap: anywhere; }

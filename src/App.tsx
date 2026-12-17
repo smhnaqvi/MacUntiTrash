@@ -154,6 +154,7 @@ export default function App() {
   const reloadButton = useRef<HTMLButtonElement>(null);
   const [sidebar, setSidebar] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const lastResultFocus = useRef<HTMLElement | null>(null);
   const previous = useRef<Position | "receipt" | null>(null);
   const [home, setHome] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
@@ -602,7 +603,10 @@ export default function App() {
     setSidebar(false);
     if (id === "start") {
       if (!home && view) {
-        previous.current = showReceipt ? "receipt" : capturePosition(view.folder);
+        const focused = lastResultFocus.current;
+        const path = focused?.isConnected ? focused.dataset.typeItem ?? focused.dataset.inspectPath : undefined;
+        previous.current = showReceipt ? "receipt" : capturePosition(view.folder, path);
+        lastResultFocus.current = null;
       }
       setHome(true);
       setReloadFolder(null);
@@ -656,7 +660,14 @@ export default function App() {
               : "main-column"
           }
         >
-          <main className="workspace" ref={main}>
+          <main
+            className="workspace"
+            ref={main}
+            onFocusCapture={(event) => {
+              if (showingResults && main.current?.contains(event.target))
+                lastResultFocus.current = event.target;
+            }}
+          >
             {scanning ? (
               <ScanProgress
                 source={scanSource}
