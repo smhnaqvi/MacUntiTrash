@@ -133,7 +133,8 @@ function TransferReceipt({
 export default function App() {
   const [view, setView] = useState<View | null>(null);
   const [pickedRows, setPickedRows] = useState<Row[]>([]);
-  const [bytes, setBytes] = useState(0);
+  const [bytes, setBytes] = useState<number | null>(0);
+  const selectionQueue = useRef<Row[][]>([]);
   const [phase, setPhase] = useState("");
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [scanVolume, setScanVolume] = useState<VolumeStats | null>(null);
@@ -162,6 +163,7 @@ export default function App() {
   const [scanSource, setScanSource] = useState<Source>("start");
   const [stopping, setStopping] = useState(false);
   const review = useRef<HTMLButtonElement>(null);
+  const pickerFocus = useRef<HTMLElement | null>(null);
   const returnToReview = useRef(false);
   const request = useRef("");
   const serial = useRef(0);
@@ -455,7 +457,18 @@ export default function App() {
     }
   }
 
-  function scan(mode: Mode, path?: string) {
+  // Native pickers temporarily disable their trigger. Restore keyboard and
+  // VoiceOver focus only after React re-enables it, without activating the app.
+  useLayoutEffect(() => {
+    if (busy || !pickerFocus.current) return;
+    const target = pickerFocus.current;
+    pickerFocus.current = null;
+    if (document.activeElement === document.body || !document.activeElement) {
+      target.focus({ preventScroll: true });
+    }
+  }, [busy]);
+
+  function scan(mode: Mode, path?: string, trigger?: HTMLButtonElement) {
     if (inFlight.current) return;
     cancelFolder();
     setStartupScan(
@@ -488,7 +501,13 @@ export default function App() {
           preserve:
             mode === "retry" ? [...picked].filter((p) => p !== path) : null,
         });
-        if (!next) return;
+        if (!next) {
+          pickerFocus.current = trigger?.isConnected
+            ? trigger
+            : document.getElementById("scan-title") ??
+              shell.current?.querySelector<HTMLButtonElement>(".sidebar-toggle") ?? null;
+          return;
+        }
         setHome(false);
         setShowReceipt(false);
         setTypes(null);
@@ -544,21 +563,53 @@ export default function App() {
     );
   }
 
-  function select(rows: Row[]) {
-    void act("", async () => {
-      const total = await invoke<number>("selection_bytes", {
-        session: view?.session,
-        paths: rows.map((row) => row.path),
-      });
-      setPickedRows(rows);
+  async function select(rows: Row[]) {
+    const queue = selectionQueue.current;
+    if (!view || confirm || (inFlight.current && !queue.length)) return;
+    queue.push(rows);
+    setPickedRows(rows);
+    setBytes(null);
+    if (queue.length > 1) return;
+
+    // A deselection releases the native identity retained across Recheck Item.
+    // Preserve it in order even when the same path is immediately reselected.
+    cancelFolder();
+    inFlight.current = true;
+    setReloadFolder(null);
+    setMessage("");
+    let accepted = pickedRows;
+    let total = bytes;
+    try {
+      while (queue.length) {
+        const snapshot = queue[0];
+        try {
+          total = await invoke<number>("selection_bytes", {
+            session: view.session,
+            paths: snapshot.map((row) => row.path),
+          });
+          accepted = snapshot;
+        } catch (error) {
+          if (queue.length === 1) {
+            setPickedRows(accepted);
+            setMessage(String(error));
+          }
+        }
+        queue.shift();
+      }
+    } finally {
+      queue.length = 0;
+      inFlight.current = false;
       setBytes(total);
-    });
+    }
   }
+
   function toggle(row: Row) {
-    select(
-      picked.has(row.path)
-        ? pickedRows.filter((other) => other.path !== row.path)
-        : [...pickedRows, row],
+    const queue = selectionQueue.current;
+    const rows = queue[queue.length - 1] ?? pickedRows;
+    void select(
+      rows.some((other) => other.path === row.path)
+        ? rows.filter((other) => other.path !== row.path)
+        : [...rows, row],
     );
   }
   function closeReview() {
@@ -597,8 +648,9 @@ export default function App() {
       setMessage(String(error));
     }
   }
-  function choose(id: Source) {
-    if (inFlight.current) return;
+  function choose(id: Source, trigger: HTMLButtonElement) {
+    // Start only hides results. It does not replace the session being validated.
+    if (inFlight.current && !(id === "start" && selectionQueue.current.length)) return;
     cancelFolder();
     setSidebar(false);
     if (id === "start") {
@@ -614,7 +666,7 @@ export default function App() {
       requestAnimationFrame(() =>
         document.getElementById("scan-title")?.focus(),
       );
-    } else scan(id);
+    } else scan(id, undefined, trigger);
   }
   const navigation = sources.map((item) => (
     <button
@@ -623,8 +675,8 @@ export default function App() {
       title={item.name}
       aria-label={item.name}
       aria-current={source === item.id ? "page" : undefined}
-      disabled={busy}
-      onClick={() => choose(item.id)}
+      disabled={busy || (bytes === null && item.id !== "start")}
+      onClick={(event) => choose(item.id, event.currentTarget)}
     >
       <Icon name={item.icon} size={18} />
       <span>{item.name}</span>
@@ -686,7 +738,7 @@ export default function App() {
                   <small>Start a new scan when ready.</small>
                   <button
                     className="primary"
-                    onClick={() => choose(scanSource)}
+                    onClick={(event) => choose(scanSource, event.currentTarget)}
                   >
                     Scan Again
                   </button>
@@ -694,7 +746,7 @@ export default function App() {
               </section>
             ) : !view || home ? (
               <Start
-                busy={busy}
+                busy={busy || bytes === null}
                 onChoose={choose}
                 resume={view ? (showReceipt ? "receipt" : "results") : undefined}
                 onResume={() => {
@@ -758,7 +810,7 @@ export default function App() {
                     setAscending(!ascending);
                   }}
                   busy={busy || loadingFolder}
-                  browseDisabled={busy}
+                  browseDisabled={busy || bytes === null}
                   picked={picked}
                   onToggle={toggle}
                   onBrowse={(path) => void browse({ path })}
@@ -769,7 +821,7 @@ export default function App() {
                   onTypeParent={openTypeParent}
                   onBackToTypes={typeOrigin ? backToTypes : undefined}
                   onRefresh={() => scan("refresh")}
-                  onLibrary={() => scan("library")}
+                  onLibrary={(trigger) => scan("library", undefined, trigger)}
                   onReveal={(path) =>
                     void act("Opening Finder", () =>
                       invoke("reveal_in_finder", {
@@ -833,7 +885,7 @@ export default function App() {
                 </strong>
                 {picked.size > 0 && (
                   <>
-                    <span> · {size(bytes)} allocated</span>
+                    <span> · {bytes === null ? "Calculating…" : size(bytes) + " allocated"}</span>
                     <small className="reclaim-note">
                       Moving to Trash does not free disk space immediately.
                     </small>
@@ -845,7 +897,7 @@ export default function App() {
                   <button
                     className="quiet"
                     disabled={busy || loadingFolder || !picked.size}
-                    onClick={() => select([])}
+                    onClick={() => void select([])}
                   >
                     Clear
                   </button>
@@ -853,7 +905,7 @@ export default function App() {
                 <button
                   ref={review}
                   className="primary"
-                  disabled={busy || loadingFolder || !picked.size}
+                  disabled={busy || loadingFolder || bytes === null || !picked.size}
                   onClick={() => {
                     if (!inFlight.current) setConfirm(true);
                   }}
@@ -874,7 +926,7 @@ export default function App() {
           <nav aria-label="Choose a source">{navigation}</nav>
         </Sheet>
       )}
-      {confirm && (
+      {confirm && bytes !== null && (
         <ReviewDialog
           rows={pickedRows}
           bytes={bytes}

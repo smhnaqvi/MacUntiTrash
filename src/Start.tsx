@@ -25,7 +25,7 @@ export default function Start({
   onResume,
 }: {
   busy: boolean;
-  onChoose: (source: Source) => void;
+  onChoose: (source: Source, trigger: HTMLButtonElement) => void;
   resume?: string;
   onResume: () => void;
 }) {
@@ -48,7 +48,7 @@ export default function Start({
       <div className="choices">
         {choices.map(({ id, name, icon, summary }) => (
           <button key={id} className="choice" disabled={busy}
-            onClick={() => onChoose(id)} aria-describedby={id + "-summary"}
+            onClick={(event) => onChoose(id, event.currentTarget)} aria-describedby={id + "-summary"}
             aria-label={name}>
             <Icon name={icon} size={22} />
             <span className="row-copy">

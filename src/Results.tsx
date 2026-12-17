@@ -23,7 +23,7 @@ interface ResultsProps {
   backFolder?: string;
   onBack: () => void;
   onRefresh: () => void;
-  onLibrary: () => void;
+  onLibrary: (trigger: HTMLButtonElement) => void;
   onReveal: (path: string) => void;
   types: FileTypesPosition | null;
   onTypes: (position: FileTypesPosition | null) => void;
@@ -568,7 +568,7 @@ export default function Results({
               {view.bundlePresent && (
                 <button
                   className={!view.library ? "primary" : ""}
-                  onClick={onLibrary}
+                  onClick={(event) => onLibrary(event.currentTarget)}
                 >
                   Choose Library…
                 </button>
