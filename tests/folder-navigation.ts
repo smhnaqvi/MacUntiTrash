@@ -239,16 +239,13 @@ async function click(text: string) {
   (await until(() => button(text), "Missing control: " + text)).click();
 }
 async function open(path: string) {
-  (
-    await until(
-      () =>
-        document.querySelector<HTMLButtonElement>(
-          '[data-inspect-path="' + path + '"]',
-        ),
-      "Missing " + path,
-    )
-  ).click();
-  await click("Open Folder");
+  const target = await until(
+    () => document.querySelector<HTMLButtonElement>('[data-inspect-path="' + path + '"]'),
+    "Missing " + path,
+  );
+  target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
 }
 async function back(parent: string) {
   (
@@ -291,6 +288,9 @@ async function run() {
   assert(!scans().length, "Start traversed the disk");
   mac.click();
   await at("Storage overview");
+  const heights = [...document.querySelectorAll("tbody tr")].map(row => row.getBoundingClientRect().height);
+  assert(heights.length === 2 && heights[0] === heights[1] && heights[0] <= 34,
+    "Skipped entries changed the row height");
   for (const [name, storage, coverage] of [
     ["Albums", "8 KiB allocated", "2 entries skipped"],
     ["Exports", "0 B allocated", "No entries skipped"],
@@ -298,7 +298,13 @@ async function run() {
     const opener = document.querySelector<HTMLButtonElement>(
       '[data-inspect-path="/' + name + '"]',
     )!;
-    opener.click();
+    opener.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await frame();
+    assert(!document.querySelector("dialog[open], aside.inspector") &&
+      opener.hasAttribute("aria-current") && heading() === "Storage overview",
+      "A single click should just select the row");
+    const info = opener.closest("tr")!.querySelector<HTMLButtonElement>(".row-info")!;
+    info.click();
     const sheet = await until(
       () => document.querySelector("dialog[open]"),
       "Folder details missing",
@@ -315,12 +321,12 @@ async function run() {
     assert(
       [...sheet.querySelectorAll(".actions button")]
         .map((b) => b.textContent)
-        .join() === "Close,Show in Finder,Open Folder",
+        .join() === "Close,Show in Finder",
       "Folder actions missing or duplicated",
     );
     await click("Close");
     await until(
-      () => document.activeElement === opener,
+      () => document.activeElement === info,
       "Focus did not return to inspected row",
     );
   }
@@ -329,7 +335,12 @@ async function run() {
     "Inspection navigated or selected",
   );
   for (const name of ["Albums", "Exports", "Albums"]) {
-    await open("/" + name);
+    if (name === "Exports") {
+      // Native keyboard activation dispatches a click with detail zero.
+      document.querySelector<HTMLButtonElement>('[data-inspect-path="/Exports"]')!.click();
+    } else {
+      await open("/" + name);
+    }
     await at(name);
     await back("/");
     await at("Storage overview");
@@ -375,6 +386,10 @@ async function run() {
   const checkbox = document.querySelector<HTMLInputElement>(
     "input[type=checkbox]",
   )!;
+  checkbox.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+  await frame();
+  assert(!document.querySelector("dialog[open]") && !checkbox.checked,
+    "Checkbox opened details or navigated");
   checkbox.click();
   await until(() => checkbox.checked, "Check not retained");
   const beforeStart = calls.length;
@@ -901,8 +916,7 @@ async function run() {
   (await until(
     () => document.querySelector<HTMLButtonElement>('[data-inspect-path="/Fixture/Albums/Deep"]'),
     "Missing inspected folder",
-  )).click();
-  if (document.querySelector("dialog[open]")) await click("Close");
+  )).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
   await click("File Types");
   (await until(() => document.getElementById("file-type-txt"), "Missing category")).click();
   await back("Fixture");

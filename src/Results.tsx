@@ -477,18 +477,109 @@ export default function Results({
       {selected.browse ? "Show in Finder" : "Reveal in Finder"}
     </button>
   );
-  const openFolder = selected?.browse && (
-    <button
-      className="primary"
-      disabled={browseDisabled}
-      onClick={() => {
-        setSheet(null);
-        onBrowse(selected.path);
-      }}
-    >
-      Open Folder
-    </button>
-  );
+
+  function resultRow(row: Row) {
+    const skipped = skippedInRow(row);
+    const unavailable = skipped > 0 && !row.bytes;
+    const conflict = overlap(row.path);
+    const failed = failures.has(row.path);
+    const status = failed ? "Last move failed" : conflict ||
+      (skipped ? count(skipped) + " skipped" : row.category);
+    const name = overview && view.scanRoots ? row.path : row.name;
+    const current = selected?.path === row.path;
+
+    function activate(opener: HTMLElement) {
+      if (row.browse) {
+        if (!browseDisabled) onBrowse(row.path);
+      } else {
+        onInspect(row.path);
+        showInspector(opener);
+      }
+    }
+
+    return (
+      <tr key={row.path} className={current ? "inspected" : undefined}
+        onClick={(event) => {
+          if ((event.target as Element).closest("input, button")) return;
+          onInspect(row.path);
+          event.currentTarget.querySelector<HTMLButtonElement>(".row-target")?.focus({ preventScroll: true });
+        }}
+        onDoubleClick={(event) => {
+          if ((event.target as Element).closest("input, .row-info")) return;
+          activate(event.currentTarget.querySelector<HTMLButtonElement>(".row-target")!);
+        }}>
+        <td>
+          <div className="name-cell">
+            {checkbox(row)}
+            <button
+              className="flat row-target"
+              data-inspect-path={row.path}
+              aria-label={(row.browse ? "Open folder " : "Details for ") + name}
+              aria-current={current || undefined}
+              aria-keyshortcuts={row.browse ? "Meta+ArrowDown" : undefined}
+              aria-disabled={row.browse && browseDisabled || undefined}
+              title={row.browse ? row.path + " — Double-click to open" : row.path}
+              onClick={(event) => {
+                onInspect(row.path);
+                // Keyboard and accessibility actions don't generate a double-click.
+                if (event.detail === 0) activate(event.currentTarget);
+              }}
+              onKeyDown={(event) => {
+                if (event.metaKey && event.key === "ArrowDown" && row.browse) {
+                  event.preventDefault();
+                  if (!event.repeat) activate(event.currentTarget);
+                } else if (!event.metaKey && !event.altKey && !event.ctrlKey &&
+                  (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+                  event.preventDefault();
+                  const tr = event.currentTarget.closest("tr");
+                  const next = event.key === "ArrowDown" ? tr?.nextElementSibling : tr?.previousElementSibling;
+                  const button = next?.querySelector<HTMLButtonElement>(".row-target");
+                  if (button?.dataset.inspectPath) {
+                    onInspect(button.dataset.inspectPath);
+                    button.focus();
+                  }
+                }
+              }}
+            >
+              <Icon name={rowIcon(row)} />
+              <span dir="auto">{name}</span>
+            </button>
+          </div>
+        </td>
+        <td className={skipped || failed ? "warning" : undefined} title={status}>
+          <span className="row-status">
+            {(skipped > 0 || failed) && <Icon name="warning" size={14} />}
+            <span>{status}</span>
+          </span>
+        </td>
+        <td className="bytes">
+          {unavailable ? <span aria-label="Allocation unavailable">—</span> : size(row.bytes)}
+        </td>
+        <td className="share-cell">
+          {!unavailable && total > 0 && (
+            <div>
+              <ShareMeter bytes={row.bytes} total={total} />
+              <span>{share(row.bytes, total)}</span>
+            </div>
+          )}
+        </td>
+        <td className="info-cell">
+          <button className="flat row-info" aria-label={"Get Info for " + name}
+            title="Get Info" onClick={(event) => {
+              onInspect(row.path);
+              showInspector(event.currentTarget);
+            }}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.2" />
+              <circle cx="8" cy="5" r="0.9" fill="currentColor" />
+              <path d="M7 7.5h1v3.6m-1 0h2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+            </svg>
+          </button>
+        </td>
+      </tr>
+    );
+  }
+
   return (
     <section
       className={
@@ -608,168 +699,69 @@ export default function Results({
             )}
           </section>
         </>
-      ) : overview ? (
-        <>
-          <p className="scan-summary">
-            Scan complete · Read-only{view.accessLabel && " · " + view.accessLabel}
-            {view.scanSummary &&
-              " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
-          </p>
-          <StartupVolume volume={view.volume} />
-          <section className="overview-ledger" aria-label="Scanned locations">
-            <div className="overview-total">
-              <div>
-                <h2>
-                  {view.scanSummary
-                    ? count(view.scanSummary.examined) + " entries examined"
-                    : count(view.rows.length) + " locations listed"}
-                </h2>
-                {view.scanSummary?.locations != null && (
-                  <small>
-                    {count(view.scanSummary.locations)} top-level locations handled, including skips
-                  </small>
-                )}
-              </div>
-              {coverage}
-            </div>
-            {view.scanSummary?.allocated != null && (
-              <div className="overview-measurement">
-                <strong>{size(view.scanSummary.allocated)} allocated in measured files</strong>
-                <small>Hard links count once. APFS clones can share blocks.</small>
-              </div>
-            )}
-            {total > 0 && <small className="overview-share-heading">Share of listed allocation</small>}
-            {rows.map((row) => {
-              const skips = skippedInRow(row);
-              const unavailable = skips > 0 && !row.bytes;
-              return (
-                <button
-                  key={row.path}
-                  className="overview-item"
-                  data-inspect-path={row.path}
-                  onClick={(event) => {
-                    onInspect(row.path);
-                    showInspector(event.currentTarget);
-                  }}
-                >
-                  <Icon name={rowIcon(row)} size={19} />
-                  <span className="row-copy">
-                    <strong dir="auto">{row.name}</strong>
-                    {view.scanRoots && <small dir="auto">{row.path}</small>}
-                    {skips > 0 && <small>Partial scan</small>}
-                  </span>
-                  {total > 0 && !unavailable && <ShareMeter bytes={row.bytes} total={total} />}
-                  <span className="overview-bytes">
-                    <span>{unavailable ? "Unavailable · not counted" : measured(row)}</span>
-                    {total > 0 && !unavailable && (
-                      <small>{share(row.bytes, total)}<span className="sr-only"> of listed allocation</span></small>
-                    )}
-                  </span>
-                  <Icon name="right" size={15} />
-                </button>
-              );
-            })}
-            {omitted.map((path) => (
-              <div key={path} className="app-item">
-                <Icon name="warning" />
-                <span className="row-copy">
-                  <strong>{basename(path)}</strong>
-                  <small>Skipped · not counted</small>
-                </span>
-              </div>
-            ))}
-            <Pages page={visiblePage} total={rowCount} onPage={showPage} />
-          </section>
-          {view.note && <p>{view.note}</p>}
-        </>
       ) : (
         <>
-          <div className="full-measurement">
-            {hasMap || partial ? (
-              measurement
-            ) : (
-              <small>Inspect a row or check a file for review.</small>
-            )}
-          </div>
+          {overview ? (
+            <>
+              <p className="scan-summary">
+                Scan complete · Read-only{view.accessLabel && " · " + view.accessLabel}
+                {view.scanSummary &&
+                  " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
+              </p>
+              <StartupVolume volume={view.volume} />
+              <section className="overview-ledger" aria-label="Scanned locations">
+                <div className="overview-total">
+                  <div>
+                    <h2>
+                      {view.scanSummary
+                        ? count(view.scanSummary.examined) + " entries examined"
+                        : count(view.rows.length) + " locations listed"}
+                    </h2>
+                    {view.scanSummary?.locations != null && (
+                      <small>
+                        {count(view.scanSummary.locations)} top-level locations handled, including skips
+                      </small>
+                    )}
+                  </div>
+                  {coverage}
+                </div>
+                {view.scanSummary?.allocated != null && (
+                  <div className="overview-measurement">
+                    <strong>{size(view.scanSummary.allocated)} allocated in measured files</strong>
+                    <small>Hard links count once. APFS clones can share blocks.</small>
+                  </div>
+                )}
+              </section>
+            </>
+          ) : (
+            <div className="full-measurement">{measurement}</div>
+          )}
           {hasMap && <div className="full-map">{map}</div>}
-          <div
-            className={selected ? "table-layout" : "table-layout empty-layout"}
-            ref={list}
-          >
+          <div className="table-layout" ref={list}>
             <div className="table-scroll">
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">{hasMap ? "Name" : "File name"}</th>
-                    <th scope="col">Status</th>
+                    <th scope="col">Name</th>
+                    <th scope="col" className="status-heading">Status</th>
                     <th
                       scope="col"
+                      className="size-heading"
                       aria-sort={ascending ? "ascending" : "descending"}
                     >
-                      <button className="sort flat" onClick={onSort}>
+                      <button className="sort flat" aria-label="Sort by allocated size" onClick={onSort}>
                         {ascending ? "Size: smallest first" : "Allocated size"}
                         <span className={ascending ? "ascending" : ""}>
                           <Icon name="down" size={13} />
                         </span>
                       </button>
                     </th>
+                    <th scope="col" className="share-cell">Share<span className="sr-only"> of listed allocation</span></th>
+                    <th scope="col" className="info-cell"><span className="sr-only">Details</span></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row) => (
-                    <tr
-                      key={row.path}
-                      className={selected?.path === row.path ? "inspected" : ""}
-                    >
-                      <td>
-                        <div className="name-cell">
-                          {checkbox(row)}
-                          <button
-                            className="flat row-target"
-                            data-inspect-path={row.path}
-                            aria-label={"Inspect " + row.name}
-                            aria-current={
-                              selected?.path === row.path || undefined
-                            }
-                            onClick={(event) => {
-                              onInspect(row.path);
-                              if (
-                                window.matchMedia("(max-width: 800px)").matches
-                              )
-                                showInspector(event.currentTarget);
-                            }}
-                          >
-                            <Icon name={rowIcon(row)} />
-                            <span dir="auto">{row.name}</span>
-                          </button>
-                        </div>
-                      </td>
-                      <td>
-                        {skippedInRow(row) > 0
-                          ? "Partial · " + count(skippedInRow(row)) + " skipped"
-                          : row.category +
-                            (row.selectable ? "" : " · inspect only")}
-                        {overlap(row.path) && (
-                          <small>{overlap(row.path)}</small>
-                        )}
-                        {failures.has(row.path) && (
-                          <small className="warning">Last move failed</small>
-                        )}
-                      </td>
-                      <td className="bytes">
-                        {skippedInRow(row) > 0 && !row.bytes
-                          ? "—"
-                          : <>
-                            {size(row.bytes)}
-                            {total > 0 && (
-                              <small className="row-share" title="Share of listed allocation">
-                                {share(row.bytes, total)}<span className="sr-only"> of listed allocation</span>
-                              </small>
-                            )}
-                          </>}
-                      </td>
-                    </tr>
-                  ))}
+                  {rows.map(resultRow)}
                   {visiblePage ===
                     Math.max(0, Math.ceil(rowCount / PAGE) - 1) &&
                     omitted.map((path) => (
@@ -777,11 +769,13 @@ export default function Results({
                         <td>
                           <div className="name-cell">
                             <Icon name="warning" />
-                            {basename(path)}
+                            <span title={path}>{basename(path)}</span>
                           </div>
                         </td>
-                        <td className="warning">Skipped · not counted</td>
+                        <td className="warning" title="Skipped · not counted">Skipped</td>
                         <td className="bytes">—</td>
+                        <td className="share-cell" />
+                        <td />
                       </tr>
                     ))}
                 </tbody>
@@ -799,58 +793,8 @@ export default function Results({
                 onPage={showPage}
               />
             </div>
-            {selected && (
-              <aside className="inspector">
-                {selected.browse ? (
-                  <>
-                    <FolderHeading row={selected} />
-                    <FolderFacts row={selected} />
-                  </>
-                ) : (
-                  <>
-                    <div className="file-inspector-heading">
-                      <Icon name={rowIcon(selected)} size={20} />
-                      <h2 dir="auto">{selected.name}</h2>
-                    </div>
-                    <p className="path">{selected.path}</p>
-                    <hr />
-                    <strong>{measured(selected)}</strong>
-                  </>
-                )}
-                {(selected.category !== "Folder" || !selected.selectable) && (
-                  <small>
-                    {selected.category}
-                    {!selected.selectable && " · inspect only"}
-                  </small>
-                )}
-                <div className="inspector-actions">
-                  {openFolder || (
-                    <button
-                      onClick={(event) => showInspector(event.currentTarget)}
-                    >
-                      View File Details
-                    </button>
-                  )}
-                  {reveal}
-                </div>
-              </aside>
-            )}
           </div>
-          {selected && (
-            <div className="inspector-disclosure">
-              <Icon name={rowIcon(selected)} />
-              <span>
-                {selected.name} · {selected.category} ·{" "}
-                {skippedInRow(selected) > 0 && !selected.bytes
-                  ? "Unmeasured"
-                  : size(selected.bytes)}
-              </span>
-              <button onClick={(event) => showInspector(event.currentTarget)}>
-                Show Inspector
-              </button>
-            </div>
-          )}
-          <div className="compact-measurement">{measurement}</div>
+          {!overview && <div className="compact-measurement">{measurement}</div>}
           {view.note && <p>{view.note}</p>}
         </>
       )}
@@ -910,12 +854,7 @@ export default function Results({
           closeLabel={selected.browse ? "Close" : "Back"}
           returnFocus={inspectorOpener.current}
           onClose={() => setSheet(null)}
-          action={
-            <>
-              {reveal}
-              {openFolder}
-            </>
-          }
+          action={reveal}
         >
           {detail}
         </Sheet>
