@@ -63,25 +63,12 @@ function TransferReceipt({
       <h1 id="receipt-heading" tabIndex={-1}>
         {receipt.count} {receipt.count === 1 ? "item" : "items"} moved to Trash
       </h1>
+      <div className="receipt-summary">
+        <p>{size(receipt.bytes)} allocated in moved items. Space is not freed immediately.</p>
+        {!!moved.length && <button onClick={() => setRecover(true)}>Find in Trash</button>}
+      </div>
       {failed.length > 0 && (
-        <p>
-          {failed.filter((item) => item.inPlace).length} confirmed still in
-          place · {failed.length} skipped
-        </p>
-      )}
-      {!!moved.length && (
-        <div className="receipt-row">
-          <Icon name="trash" size={20} />
-          <div className="row-copy">
-            <strong className="success">Moved · {moved.length}</strong>
-            {moved.map((item) => (
-              <span className="path" key={item.path}>
-                {item.path} · {size(item.bytes)} allocated
-              </span>
-            ))}
-          </div>
-          <button onClick={() => setRecover(true)}>Find in Trash</button>
-        </div>
+        <h2 className="warning">{failed.length} {failed.length === 1 ? "item needs" : "items need"} attention</h2>
       )}
       {failed.map((item) => (
         <div className="receipt-row" key={item.path}>
@@ -96,7 +83,7 @@ function TransferReceipt({
             <small>{item.error}</small>
           </div>
           <button
-            className="primary"
+            aria-label={"Recheck Item " + item.path}
             disabled={busy}
             onClick={() => onRetry(item.path)}
           >
@@ -104,10 +91,20 @@ function TransferReceipt({
           </button>
         </div>
       ))}
-      <p>
-        {size(receipt.bytes)} allocated in moved items. No space savings
-        reported.
-      </p>
+      {!!moved.length && (
+        <details className="moved-items" open={moved.length <= 5}>
+          <summary>Moved to Trash · {moved.length}</summary>
+          <ul>
+            {moved.map((item) => (
+              <li className="receipt-row" key={item.path}>
+                <Icon name="trash" size={16} />
+                <span className="path">{item.path}</span>
+                <span className="item-bytes">{size(item.bytes)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {recover && (
         <Sheet
           title="Find the moved items in Trash"
@@ -785,7 +782,12 @@ export default function App() {
     ))}
     <button className="source-button" aria-label="Settings" title="Settings"
       onClick={() => { setSidebar(false); setSettings("edit"); }}>
-      <b aria-hidden="true" className="access-gear">⚙︎</b><span>Settings</span>
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor"
+        strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+        <path d="M2 5h3m4 0h7M2 13h7m4 0h3" />
+        <circle cx="7" cy="5" r="2" /><circle cx="11" cy="13" r="2" />
+      </svg>
+      <span>Settings</span>
     </button>
   </>;
   const showingResults = view && !home && !scanning && !showReceipt;
@@ -854,6 +856,7 @@ export default function App() {
               </section>
             ) : !view || home || scanHidden ? (
               <Start
+                access={access}
                 scanningMac={scanHidden}
                 busy={scanHidden ? stopping : busy || bytes === null}
                 onChoose={choose}

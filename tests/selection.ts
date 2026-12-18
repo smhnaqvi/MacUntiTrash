@@ -77,6 +77,8 @@ async function run() {
   review.click();
   await until(() => find("dialog"), "Review did not open");
   const dialog = find("dialog")!;
+  assert(dialog.querySelector(".review-summary")?.textContent?.includes("12 KiB"), "Missing checked total");
+  assert(document.activeElement === dialog.querySelector(".actions button"), "Cancel should have focus");
   assert(dialog.querySelectorAll("li").length === 2 && dialog.textContent?.includes("12 KiB"), "Wrong review");
   find("dialog .actions button")!.click();
   await until(() => !find("dialog"), "Review did not close");

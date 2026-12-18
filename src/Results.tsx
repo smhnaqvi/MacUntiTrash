@@ -666,15 +666,16 @@ export default function Results({
         </>
       ) : view.app ? (
         <>
-          {view.note && <p className="warning">{view.note}</p>}
+          {view.note && <p className="app-guidance">{view.note}</p>}
           <div className="app-list">
             {view.rows.filter((row) => row.path === view.root).map(appRow)}
           </div>
           <section className="library-section" aria-label="Possible related Library items">
             <header className="library-choice">
               <div>
-                <h2>{view.library ? "Possible related items" : "No Library folder selected."}</h2>
-                {view.library && <small className="path">{view.library}</small>}
+                <h2>{view.library ? "Possible related items" : "Related Library items"}</h2>
+                {view.library ? <small className="path">{view.library}</small> :
+                  view.bundlePresent && <small>Optional · Choose your Library to check for related files.</small>}
               </div>
               {view.bundlePresent && (
                 <button
@@ -942,16 +943,22 @@ function FileTypes({
           <ul>
             {active.items.slice(start, start + TYPE_PAGE).map((item) => (
               <li className="type-file" key={item.path}>
-                <div className="item-text">
-                  <b dir="auto">{basename(item.path)}</b>
-                  <span className="type-path" dir="ltr" title={item.path}>{item.path}</span>
-                </div>
+                <details className="file-location">
+                  <summary title={item.path} aria-label={"Full path for " + item.path}>
+                    <Icon name="right" size={13} />
+                    <span className="item-text">
+                      <b dir="auto">{basename(item.path)}</b>
+                      <span className="type-path" dir="rtl"><bdi dir="ltr">{parent(item.path)}</bdi></span>
+                    </span>
+                  </summary>
+                  <p className="path" dir="ltr">{item.path}</p>
+                </details>
                 <span className="item-bytes">{size(item.bytes)}</span>
                 <div className="type-actions">
                   <button className="result-control" disabled={busy} onClick={() => onReveal(item.path)}
-                    aria-label={"Show " + item.path + " in Finder"}><Icon name="external" size={15} /> Show in Finder</button>
+                    title="Show in Finder" aria-label={"Show " + item.path + " in Finder"}><Icon name="external" size={15} /><span>Show in Finder</span></button>
                   <button className="result-control" data-type-item={item.path} disabled={busy} onClick={() => onTypeParent(item.path)}
-                    aria-label={"Open containing folder for " + item.path}><Icon name="folder" size={15} /> Open folder</button>
+                    title="Open containing folder" aria-label={"Open containing folder for " + item.path}><Icon name="folder" size={15} /><span>Open folder</span></button>
                 </div>
               </li>
             ))}

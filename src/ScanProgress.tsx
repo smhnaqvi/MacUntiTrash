@@ -60,6 +60,7 @@ export default function ScanProgress({
           ? "Reviewing app…"
           : "Scanning folder…";
   const path = progress?.path;
+  const split = path ? path.lastIndexOf("/") : -1;
   // Rechecking a file can finish without emitting any traversal samples.
   const metric = (value?: number) =>
     value == null && !startup ? "—" : (value ?? 0).toLocaleString("en-US");
@@ -87,8 +88,10 @@ export default function ScanProgress({
       {startup && <StartupVolume volume={volume} preparing={!active} />}
       {source !== "app" && <div>
         <p>Current folder</p>
-        <div className="scan-area" dir="auto" title={path}>
-          {path || "Waiting for a location…"}
+        <div className="scan-area" dir="ltr" title={path}>
+          {path && split > 0 && split < path.length - 1 ? (
+            <><span>{path.slice(0, split)}</span><bdi>{path.slice(split)}</bdi></>
+          ) : <span>{path || "Waiting for a location…"}</span>}
         </div>
       </div>}
       {startup ? (
@@ -131,7 +134,7 @@ export default function ScanProgress({
       </dl>
       <div className="scan-actions">
         <small>
-          Time remaining is unknown during discovery.
+          Time remaining is unknown while scanning.
           {startup && (
             <>
               <br />
@@ -140,7 +143,7 @@ export default function ScanProgress({
           )}
         </small>
         <button onClick={onStop} disabled={!active || stopping}>
-          Cancel
+          {stopping ? "Canceling…" : "Cancel"}
         </button>
       </div>
     </section>

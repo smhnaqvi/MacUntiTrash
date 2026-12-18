@@ -91,7 +91,7 @@ export default function Sheet({
           }
           if (event.key !== "Tab") return;
           const controls = dialog.current?.querySelectorAll<HTMLElement>(
-            "button:enabled,input:enabled,summary,[tabindex='0']",
+            "button:enabled,input:enabled:not([type=radio]),input[type=radio]:enabled:checked,summary,[tabindex='0']",
           );
           if (!controls?.length) return;
           const first = controls[0],
