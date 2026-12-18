@@ -59,7 +59,7 @@ small { font-size: 12px; }
   background: var(--chrome); border-bottom: 1px solid var(--line);
 }
 .sidebar-toggle { display: none; }
-.sources { border-right: 1px solid var(--line); background: var(--sidebar); padding: 8px; overflow: auto; }
+.sources { display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--sidebar); padding: 8px; overflow: auto; }
 .source-button {
   display: flex; width: 100%; gap: 8px; justify-content: flex-start;
   background: transparent; border: 0; padding: 7px; margin-bottom: 2px; font-weight: 500;
@@ -80,7 +80,10 @@ button.sidebar-collapse { background: transparent; border: 0; padding: 7px; marg
   width: min(100%, 560px); margin: auto; flex: none;
   grid-template-columns: minmax(0, 1fr);
 }
-.start header { display: flex; align-items: center; justify-content: space-between; }
+.start header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.choices .choice[data-scanning] { background: var(--select); }
+.choice[data-scanning] small { color: var(--accent); font-weight: 600; }
+.choices .choice:focus-visible { outline-offset: -3px; }
 .start > small { text-align: center; color: var(--muted); }
 .choices { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .choices .choice { background: transparent; border: 0; padding: var(--inset) 16px; gap: 14px; }
@@ -113,8 +116,19 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 }
 .active-scan { grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .scan-area {
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  line-height: 1.5; unicode-bidi: plaintext;
+  display: flex; min-width: 0; white-space: nowrap; line-height: 1.5;
+}
+.scan-area > * { overflow: hidden; text-overflow: ellipsis; }
+.scan-area bdi { flex: none; max-width: 65%; font-weight: 600; }
+.active-scan .scan-volume dt, .scan-metrics dt { font-size: 12px; }
+.active-scan .scan-metrics dd { font-size: 15px; }
+.active-scan .storage-track { height: 4px; }
+.active-scan .storage-track span { background: var(--muted); }
+.scan-actions button { flex: none; }
+@media (max-width: 480px) {
+  .scan-metrics:not(.local-metrics) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scan-volume dl { gap: 6px; }
+  .scan-volume dt { font-size: 11px; }
 }
 .scan-metrics, .scan-volume dl {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
@@ -142,7 +156,13 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 .selection-bar {
   flex: none; background: var(--chrome); margin: 0 22px 10px; padding: 10px;
 }
-.selection-summary strong { font-weight: 500; }
+.selection-summary { min-width: 0; font-variant-numeric: tabular-nums; }
+.selection-summary strong { font-weight: 600; }
+.selection-actions { flex: none; gap: 5px; }
+@media (max-width: 540px) {
+  .selection-bar { flex-wrap: wrap; gap: 5px; padding: 7px; }
+  .selection-actions { margin-inline-start: auto; }
+}
 .selection-actions .quiet { border: 0; background: transparent; }
 .notice { padding: 8px 22px; overflow-wrap: anywhere; }
 .warning, .notice[role=alert] { color: var(--warn); }
@@ -158,11 +178,32 @@ button.primary:enabled:hover { filter: brightness(1.09); }
   .review-sheet::backdrop { animation: review-backdrop-in 240ms ease-out; }
   @keyframes review-backdrop-in { from { background: transparent; } }
 }
-.sheet-content { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px; display: grid; gap: 13px; overflow-wrap: anywhere; }
+.sheet-content { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; overflow-wrap: anywhere; }
 .sheet h2 { font-size: 18px; line-height: 1.35; }
 .sheet-list { display: grid; gap: 12px; }
 .sheet-list li, .receipt-row { border-bottom: 1px solid var(--line); }
-.actions { justify-content: flex-end; flex: none; }
+.actions { justify-content: flex-end; flex: none; flex-wrap: wrap; }
+.review-summary { display: grid; gap: 4px; }
+.review-summary p, .scope-note { font-size: 12px; }
+.review-summary .warning { font-weight: 600; }
+.review-sheet .sheet-list { gap: 0; border-top: 1px solid var(--line); }
+.review-sheet .sheet-list li { padding: 8px; align-items: flex-start; }
+.review-label, .receipt-summary { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.review-label strong { min-width: 0; font-size: 13px; }
+.review-sheet .path { font-size: 12px; }
+.review-label .item-bytes { font-weight: 600; }
+.review-sheet .sheet-content { grid-auto-rows: max-content; }
+.receipt-summary { align-items: center; flex-wrap: wrap; }
+.receipt-row button { flex: none; }
+.moved-items summary { color: var(--success); cursor: pointer; font-weight: 600; padding-block: 6px; }
+.moved-items summary:hover { text-decoration: underline; }
+.moved-items .receipt-row { padding: 7px 10px; }
+.moved-items .path { flex: 1; min-width: 0; }
+@media (max-height: 520px), (max-width: 480px) {
+  .sheet.access-sheet, .sheet.review-sheet { padding: 12px 15px; gap: 8px; }
+  .access-sheet .sheet-content, .review-sheet .sheet-content { gap: 8px; }
+  .access-sheet .access-options label { padding: 6px 9px; }
+}
 .receipt { margin-bottom: 12px; }
 .receipt-row .path { font-size: 12px; }
 @media (max-width: 800px) {
@@ -201,7 +242,16 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 .access-options label:has(:checked) { background: var(--select); }
 .access-options input { accent-color: var(--accent); flex: none; }
 .access-options small { display: block; color: var(--muted); }
-.access-path { justify-content: space-between; }
+.access-path { justify-content: space-between; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .access-path small { display: block; }
 .access-path > div { min-width: 0; overflow-wrap: anywhere; }
-.access-gear { width: 18px; font-size: 17px; line-height: 1; text-align: center; }
+.access-options label:hover:not(:has(:checked)) { background: var(--chrome); }
+.access-options label:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.access-sheet .configure-access { justify-self: start; color: var(--accent); }
+.access-sheet .configure-access + p { font-size: 12px; }
+.scope-note { padding-top: 8px; border-top: 1px solid var(--line); }
+.access-path button { flex: none; }
+.access-path bdi { user-select: text; }
+.sources > button { flex: none; }
+.sources .sidebar-collapse { align-self: flex-start; }
+.sources .source-button:last-child { margin-top: auto; }

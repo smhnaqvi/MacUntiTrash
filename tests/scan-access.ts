@@ -59,6 +59,8 @@ async function run() {
   assert(find(save)?.disabled, "Picker cancellation");
   await click(".sheet-content > button");
   await click('.access-path button');
+  assert(document.activeElement === find(".configure-access") &&
+    find(".sheet-content [role=status]")?.textContent === "1 folder selected", "Removal feedback or focus missing");
   await click(save);
   assert(requests.length === 1, "Settings started scan");
   await click(mac);
@@ -73,6 +75,10 @@ async function run() {
   await emit("scan-settings", null);
   await wait(() => find('input[value="custom"]:checked'), "Native Settings missing");
   await click('input[value="full"]');
+  if (innerWidth >= 680 && innerHeight >= 420) {
+    assert(find(".configure-access")!.getBoundingClientRect().bottom <=
+      find(".sheet-content")!.getBoundingClientRect().bottom + 1, "Privacy shortcut below fold");
+  }
   await click(".sheet-content > button");
   assert(opened === 1 && requests.length === 2, "Opening privacy settings triggered a scan");
   await click(save);

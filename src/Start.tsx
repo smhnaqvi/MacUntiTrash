@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import Icon from "./Icon";
 import { StartupVolume } from "./StorageBars";
+import type { Access } from "./ScanAccess";
 import type { VolumeStats } from "./model";
 
 export const sources = [
@@ -13,9 +14,9 @@ export const sources = [
 export type Source = (typeof sources)[number]["id"];
 
 const choices = [
-  { ...sources[1], summary: "Read-only overview of accessible locations on this Mac." },
-  { ...sources[2], summary: "Compare folders and file types in a location you choose." },
-  { ...sources[3], summary: "Inspect an app and check its Library data separately." },
+  { ...sources[1], summary: "Choose which locations to scan. Read-only." },
+  { ...sources[2], summary: "Compare sizes and review files in one folder." },
+  { ...sources[3], summary: "Review the app and optionally check its Library data." },
 ];
 
 export default function Start({
@@ -24,12 +25,14 @@ export default function Start({
   resume,
   onResume,
   scanningMac,
+  access,
 }: {
   busy: boolean;
   onChoose: (source: Source, trigger: HTMLButtonElement) => void;
   resume?: string;
   onResume: () => void;
   scanningMac?: boolean;
+  access: Access | null;
 }) {
   const [volume, setVolume] = useState<VolumeStats | null>(null);
   useEffect(() => {
@@ -40,22 +43,28 @@ export default function Start({
     return () => { current = false; };
   }, []);
 
+  const scope = scanningMac ? "Scanning your Mac · View progress"
+    : access?.mode === "full" ? "Startup disk · Read-only, subject to macOS permissions"
+    : access?.mode === "limited" ? "System and app folders only · Read-only"
+    : access?.mode === "custom" ? `${access.folders.length} chosen folder${access.folders.length === 1 ? "" : "s"} · Read-only`
+    : null;
+
   return (
     <section className="start" aria-labelledby="scan-title">
       <header>
-        <h1 id="scan-title" tabIndex={-1}>Storage</h1>
+        <h1 id="scan-title" tabIndex={-1}>Mac Storage</h1>
         {resume && <button disabled={busy} onClick={onResume}>Return to {resume}</button>}
       </header>
       <StartupVolume volume={volume} />
       <div className="choices">
         {choices.map(({ id, name, icon, summary }) => (
-          <button key={id} className="choice" disabled={busy}
+          <button key={id} className="choice" data-scanning={id === "mac" && scanningMac ? true : undefined} disabled={busy}
             onClick={(event) => onChoose(id, event.currentTarget)} aria-describedby={id + "-summary"}
             aria-label={name}>
             <Icon name={icon} size={22} />
             <span className="row-copy">
               <strong>{name}</strong>
-              <small id={id + "-summary"}>{scanningMac && id === "mac" ? "Scanning your Mac. View progress." : summary}</small>
+              <small id={id + "-summary"}>{id === "mac" && scope ? scope : summary}</small>
             </span>
             <Icon name="right" size={14} />
           </button>

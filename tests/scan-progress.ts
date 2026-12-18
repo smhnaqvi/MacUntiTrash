@@ -91,7 +91,7 @@ async function run() {
   };
   await emit("scan-started", { request, volume });
   await waitFor(() => field("h1") === "Scanning Mac…", "Scanning missing");
-  const path = "/Fixture/" + "elongated-segment/".repeat(80);
+  const path = "/Fixture/" + "elongated-segment/".repeat(80) + "Current";
   assert(
     !find(".scan-track")!.hasAttribute("aria-valuenow"),
     "Unknown queue reported a fraction",
@@ -113,7 +113,8 @@ async function run() {
     "Counts or capacity missing",
   );
   assert(
-    find(".scan-area")?.title === path &&
+    field(".scan-area bdi") === "/Current" &&
+      find(".scan-area")?.title === path &&
       !find(".scan-area")!.closest("[aria-live], [role=status]"),
     "Path presentation",
   );

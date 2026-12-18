@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import Sheet from "./Sheet";
 
@@ -18,9 +18,9 @@ export function readAccess(): Access | null {
 }
 
 const modes = [
-  ["limited", "Limited Access", "Scan /Applications, /System/Applications, /System/Library and /usr. Skip home folders."],
-  ["custom", "Custom Access", "Scan only the folders you choose on the startup disk."],
-  ["full", "Full Disk Access", "Scan the startup disk, including personal folders macOS allows SpaceGlance to read."],
+  ["limited", "Limited Access", "Only /Applications, /System/Applications, /System/Library and /usr."],
+  ["custom", "Custom Access", "Choose folders on your startup disk."],
+  ["full", "Full Disk Access", "Include personal folders that macOS lets SpaceGlance read."],
 ] as const;
 
 export default function ScanAccess({ first, onClose, onSave, unavailable }: {
@@ -29,6 +29,7 @@ export default function ScanAccess({ first, onClose, onSave, unavailable }: {
   onClose: () => void;
   onSave: (access: Access) => void;
 }) {
+  const add = useRef<HTMLButtonElement>(null);
   const [saved] = useState(readAccess);
   const [mode, setMode] = useState<Access["mode"]>(saved?.mode ?? "limited");
   const [folders, setFolders] = useState(saved?.folders ?? []);
@@ -74,22 +75,31 @@ export default function ScanAccess({ first, onClose, onSave, unavailable }: {
         ))}
       </fieldset>
       {mode === "custom" && <>
+        <button ref={add} className="configure-access" disabled={waiting} onClick={configure}>Add Folders…</button>
+        <small role="status">{folders.length
+          ? `${folders.length} folder${folders.length === 1 ? "" : "s"} selected`
+          : "Add at least one folder to continue."}</small>
         {folders.map(path => <div key={path} className="access-path">
           <div><bdi>{path}</bdi>
             {retry.includes(path) && <small className="warning">Unavailable · Select again using Add Folders, or remove this path.</small>}
           </div>
           <button disabled={waiting} aria-label={"Remove " + path}
-            onClick={() => setFolders(folders.filter(p => p !== path))}>Remove</button>
+            onClick={() => {
+              setFolders(folders.filter(p => p !== path));
+              setRetry(retry.filter(p => p !== path));
+              add.current?.focus();
+            }}>Remove</button>
         </div>)}
-        <button disabled={waiting} onClick={configure}>Add Folders…</button>
-        {!!unavailable.length && <small>Save, then run Scan Mac again to check access.</small>}
+        {!!retry.length && <small>Save, then run Scan Mac again to check access.</small>}
       </>}
       {mode === "full" && <>
-        <p>In System Settings → Privacy &amp; Security → Full Disk Access, enable SpaceGlance. Reopen it if asked. Without permission, macOS may prompt you or skip files.</p>
-        <button disabled={waiting} onClick={configure}>Open System Settings…</button>
+        <button className="configure-access" disabled={waiting} onClick={configure}>Open System Settings…</button>
+        <p>Enable this copy of SpaceGlance under Privacy &amp; Security → Full Disk Access, then reopen the app. Otherwise macOS may ask for access or skip files.</p>
       </>}
       {error && <p role="alert" className="warning">{error}</p>}
-      <small>{first ? "Change this later in Settings." : "Changes clear Mac results when the current scan ends. They do not interrupt a running scan."} This choice does not grant or revoke macOS permissions.</small>
+      <small className="scope-note">Saving changes the scan scope only. macOS controls permissions.{" "}
+        {first ? "Edit this later in Settings." : "Changing scope clears Mac results after any running scan finishes."}
+      </small>
     </Sheet>
   );
 }

@@ -492,6 +492,12 @@ async function run() {
     () => document.querySelector<HTMLButtonElement>('[data-type-item="' + item + '"]'),
     "Second file type page missing",
   );
+  const location = typeOpen.closest("li")!.querySelector("details")!;
+  const toggle = location.querySelector("summary")!;
+  toggle.click();
+  assert(location.open && location.querySelector("p")?.textContent === item, "Full file path unavailable");
+  toggle.click();
+  assert(!location.open, "File path did not collapse");
   const scanCount = scans().length;
   (
     await until(

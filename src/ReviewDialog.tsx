@@ -27,7 +27,14 @@ export default function ReviewDialog({
         </button>
       }
     >
-      <ul className="sheet-list">
+      <div className="review-summary">
+        <strong>{size(bytes)} allocated</strong>
+        <p>Moving to Trash does not free space immediately. The amount reclaimed can vary.</p>
+        {rows.some((row) => row.sensitive) && (
+          <p className="warning">Check the originals. Selected items may contain personal files or settings.</p>
+        )}
+      </div>
+      <ul className="sheet-list" aria-label="Selected items">
         {rows.map((row) => (
           <li key={row.path}>
             <Icon
@@ -41,25 +48,16 @@ export default function ReviewDialog({
               size={19}
             />
             <div className="row-copy">
-              <strong dir="auto">{row.name}</strong>
+              <div className="review-label">
+                <strong dir="auto">{row.name}</strong>
+                <span className="item-bytes">{size(row.bytes)}</span>
+              </div>
               <span className="path">{row.path}</span>
-              <small>
-                {size(row.bytes)} allocated · {row.reason}
-              </small>
+              <small>{row.reason}</small>
             </div>
           </li>
         ))}
       </ul>
-      {rows.some((row) => row.sensitive) && (
-        <p className="warning">
-          Check the originals. Selected items may contain personal files or
-          settings.
-        </p>
-      )}
-      <p>
-        {size(bytes)} allocated. Moving to Trash does not free disk space
-        immediately. The amount eventually reclaimed can vary.
-      </p>
     </Sheet>
   );
 }
