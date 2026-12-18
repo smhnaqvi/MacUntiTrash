@@ -828,3 +828,150 @@ fn scoped_mac_scan_never_visits_siblings_or_allows_up_outside_scope() {
     assert!(Access::parse(Some("custom"), vec![temp.join("../escape")]).is_err());
     fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn startup_index_matches_live_listing_and_refresh_supersedes_old_snapshot() {
+    let fixture = Fixture::new();
+    let top = fixture.0.join("indexed");
+    let folder = top.join("child");
+    let nested = folder.join("inner");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(folder.join("a.txt"), vec![1; 8192]).unwrap();
+    fs::hard_link(folder.join("a.txt"), nested.join("b.mp4")).unwrap();
+    fs::write(nested.join("missing.icloud"), []).unwrap();
+    symlink(&top, nested.join("link")).unwrap();
+    symlink(&top, nested.join("alias.icloud")).unwrap();
+    assert!(Command::new("/usr/bin/mkfifo").arg(nested.join("fifo")).status().unwrap().success());
+    let package = folder.join("Example.app");
+    fs::create_dir_all(package.join("Contents")).unwrap();
+    fs::write(package.join("Contents/data"), vec![1; 4096]).unwrap();
+    let root = Path::new("/");
+    let access = Access::custom(vec![top.clone()]).unwrap();
+    let view = View::browse_scoped(root, root, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+    let catalog = view.catalog.as_ref().unwrap();
+    for path in [&top, &folder, &nested] {
+        let cached = catalog.load(path, access.clone(), &ACTIVE).unwrap().unwrap();
+        let live = View::browse_scoped(root, path, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+        for field in ["rows", "fileTypes", "links", "skipped", "omitted"] {
+            assert_eq!(cached.output(1)[field], live.output(1)[field], "{path:?} {field}");
+        }
+        assert!(cached.entries.values().all(|row| !row.selectable));
+    }
+    assert!(catalog.load(&package, access.clone(), &ACTIVE).unwrap().is_none());
+    assert!(catalog.load(&fixture.0, access.clone(), &ACTIVE).is_err());
+    let old = catalog.load(&folder, access.clone(), &ACTIVE).unwrap().unwrap();
+    fs::write(nested.join("new.txt"), "new").unwrap();
+    let snapshot = catalog.load(&nested, access.clone(), &ACTIVE).unwrap().unwrap();
+    assert!(!snapshot.known(&nested.join("new.txt")));
+    let refreshed = old.navigate(&folder, &ACTIVE).unwrap();
+    let mut nav = crate::navigation::Navigation::default();
+    nav.refresh(&old, &refreshed);
+    assert!(nav.catalog(&refreshed, &top).is_none());
+    assert!(nav.catalog(&refreshed, &folder).is_none());
+    for (id, path) in [(1, &top), (2, &folder)] {
+        assert!(matches!(nav.begin(&refreshed, path, id, false, None).unwrap(),
+            crate::navigation::Preparation::ReloadRequired));
+    }
+    let latest = nav.catalog(&refreshed, &nested).unwrap().load(&nested, access.clone(), &ACTIVE).unwrap().unwrap();
+    assert!(latest.known(&nested.join("new.txt")));
+    fs::rename(&nested, folder.join("old")).unwrap();
+    fs::create_dir(&nested).unwrap();
+    assert!(catalog.load(&nested, access, &ACTIVE).is_err());
+}
+
+#[test]
+fn startup_pages_preserve_sort_focus_map_and_read_only_scope() {
+    let fixture = Fixture::new();
+    let top = fixture.0.join("paged");
+    fs::create_dir(&top).unwrap();
+    for i in 0..215 {
+        fs::write(top.join(format!("item-{i:03}")), vec![1; 4096]).unwrap();
+    }
+    let access = Access::custom(vec![top.clone()]).unwrap();
+    let root = Path::new("/");
+    let overview = View::browse_scoped(root, root, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+    let mut view = overview.catalog.unwrap().load(&top, access, &ACTIVE).unwrap().unwrap();
+    view.omitted = vec![top.join("item-001"), top.join("missing")];
+    let first = view.output(1);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 100);
+    assert_eq!(first["paging"]["count"], 215);
+    let get = |args| view.listing(&serde_json::from_value(args).unwrap());
+    let last = get(json!({"focus":top.join("item-214"),"ascending":true}));
+    assert_eq!(last["paging"]["page"], 2);
+    assert_eq!(last["paging"]["omitted"], json!([top.join("missing")]));
+    assert_eq!(last["rows"].as_array().unwrap().len(), 15);
+    assert_eq!(get(json!({"others":true}))["rows"][0]["name"], "item-006");
+    assert!(view.selection(&[top.join("item-214")]).is_err());
+}
+
+#[test]
+fn missing_index_keeps_warm_parent_and_unchanged_refresh_preserves_parent_lookup() {
+    use crate::navigation::{Navigation, Preparation};
+    let fixture = Fixture::new();
+    let parent = fixture.0.join("parent");
+    let child = parent.join("empty");
+    fs::create_dir_all(&child).unwrap();
+    let access = Access::custom(vec![parent.clone()]).unwrap();
+    let root = Path::new("/");
+    let overview = View::browse_scoped(root, root, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+    let index = overview.catalog.clone().unwrap();
+    let old = index.load(&child, access.clone(), &ACTIVE).unwrap().unwrap();
+    let fresh = old.navigate(&child, &ACTIVE).unwrap();
+    let mut nav = Navigation::default();
+    let mut pinned = overview;
+    nav.begin(&pinned, &parent, 1, false, None).unwrap();
+    nav.finish_load(1, index.load(&parent, access.clone(), &ACTIVE).unwrap().unwrap()).unwrap();
+    nav.activate(&mut pinned, &parent, 1, &[], None).unwrap();
+    assert!(!nav.refresh(&old, &fresh));
+    assert!(nav.catalog(&fresh, &parent).unwrap().load(&parent, access.clone(), &ACTIVE).unwrap().is_some());
+
+    let mut nav = Navigation::default();
+    let mut current = index.load(&parent, access, &ACTIVE).unwrap().unwrap();
+    current.catalog = None;
+    assert!(matches!(nav.begin(&current, &child, 1, false, None).unwrap(), Preparation::ReloadRequired));
+    assert!(matches!(nav.begin(&current, &child, 2, true, None).unwrap(), Preparation::Load(_)));
+    nav.finish_load(2, fresh).unwrap();
+    nav.activate(&mut current, &child, 2, &[], None).unwrap();
+    assert!(matches!(nav.begin(&current, &parent, 3, false, None).unwrap(), Preparation::Cached));
+    nav.activate(&mut current, &parent, 3, &[], None).unwrap();
+    assert!(matches!(nav.begin(&current, &child, 4, false, None).unwrap(), Preparation::Cached));
+}
+
+#[test]
+fn explicit_missing_child_scan_invalidates_changed_parent_and_refresh_recovers_expired_index() {
+    use crate::navigation::{Navigation, Preparation};
+    let fixture = Fixture::new();
+    let parent = fixture.0.join("parent");
+    let child = parent.join("child");
+    let inner = child.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    let access = Access::custom(vec![parent.clone()]).unwrap();
+    let mut current = View::browse_scoped(Path::new("/"), &parent, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+    current.catalog = None;
+    let mut nav = Navigation::default();
+    fs::write(inner.join("added"), vec![1; 8192]).unwrap();
+    nav.begin(&current, &child, 1, true, None).unwrap();
+    nav.finish_load(1, current.navigate(&child, &ACTIVE).unwrap()).unwrap();
+    nav.activate(&mut current, &child, 1, &[], None).unwrap();
+    assert!(matches!(nav.begin(&current, &parent, 2, false, None).unwrap(), Preparation::ReloadRequired));
+
+    for i in 0..12 {
+        let sibling = parent.join(format!("other-{i}"));
+        fs::create_dir(&sibling).unwrap();
+        let mut missing = View::browse_scoped(Path::new("/"), &sibling, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+        missing.catalog = None;
+        nav.refresh(&missing, &missing);
+    }
+    assert!(nav.catalog(&current, &inner).is_none());
+    let fresh = current.navigate(&child, &ACTIVE).unwrap();
+    assert!(!nav.refresh(&current, &fresh));
+    assert!(nav.catalog(&fresh, &inner).unwrap().load(&inner, access.clone(), &ACTIVE).unwrap().is_some());
+    let mut unavailable = View::browse_scoped(Path::new("/"), &parent, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+    unavailable.catalog = None;
+    nav.refresh(&unavailable, &unavailable);
+    nav.refresh(&current, &fresh);
+    let mut failed = fresh.navigate(&child, &ACTIVE).unwrap();
+    failed.catalog = None;
+    assert!(!nav.refresh(&fresh, &failed));
+    assert!(nav.catalog(&failed, &inner).unwrap().load(&inner, access, &ACTIVE).unwrap().is_some());
+}

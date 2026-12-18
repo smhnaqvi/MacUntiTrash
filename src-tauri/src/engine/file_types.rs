@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 const DETAIL_LIMIT: usize = 250;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum FileType {
     Videos,
     Images,
@@ -59,6 +60,7 @@ impl FileType {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct TypeItem {
     bytes: u64,
     path: PathBuf,
@@ -72,9 +74,10 @@ struct Group {
     largest: BinaryHeap<Reverse<TypeItem>>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Category {
     label: FileType,
-    bytes: u64,
+    pub(super) bytes: u64,
     count: usize,
     items: Vec<TypeItem>,
 }
@@ -148,6 +151,10 @@ impl FileIndex {
 }
 
 impl Category {
+    pub(super) fn resolve(&mut self, folder: &Path) {
+        for item in &mut self.items { item.path = folder.join(&item.path); }
+    }
+
     pub(super) fn detail_count(&self) -> usize {
         self.items.len()
     }

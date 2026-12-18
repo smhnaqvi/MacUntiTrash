@@ -284,7 +284,7 @@ export default function App() {
     if (position && position !== "receipt" && position.reveal) {
       focus?.scrollIntoView({ block: "nearest" });
     }
-  }, [view, home]);
+  }, [view?.session, home]);
 
   async function act(label: string, operation: () => Promise<void>) {
     if (inFlight.current) return;
@@ -345,11 +345,38 @@ export default function App() {
     };
   }
 
+  const pageSerial = useRef(0);
+  async function readPage(source: View, page: number, ascending: boolean, focus?: string) {
+    const listing = await invoke<Pick<View, "rows" | "paging">>("folder_page", {
+      session: source.session, page: { page, ascending, focus },
+    });
+    return { ...source, ...listing };
+  }
+  async function changePage(page: number, focus?: string, order = ascending) {
+    if (!view?.paging || busy || loadingFolder) return;
+    const serial = ++pageSerial.current;
+    try {
+      const next = await readPage(view, page, order, focus);
+      if (serial !== pageSerial.current) return;
+      const path = focus ?? next.rows[0]?.path;
+      setView(next);
+      setPage(next.paging!.page);
+      setAscending(order);
+      setInspected(path ?? null);
+      if (path) requestAnimationFrame(() => main.current?.querySelector<HTMLElement>(
+        '[data-inspect-path="' + CSS.escape(path) + '"]',
+      )?.focus());
+    } catch (error) {
+      if (serial === pageSerial.current) setMessage(String(error));
+    }
+  }
+  useLayoutEffect(() => { pageSerial.current++; }, [view?.session, busy, loadingFolder, home, types]);
+
   function showTypeItem(view: View, path: string) {
     const index = view.rows.findIndex((row) => row.path === path);
     if (index < 0) return null;
     return {
-      page: Math.floor(index / ROWS_PER_PAGE),
+      page: view.paging?.page ?? Math.floor(index / ROWS_PER_PAGE),
       inspected: path,
       focusPath: path,
       scrollTop: 0,
@@ -397,6 +424,11 @@ export default function App() {
           session: view.session, typeItem: item, focusOnly: true,
         });
         if (folderRequest.current !== id) return;
+        if (view.paging) {
+          const next = await readPage(view, valid ? origin.position.page : 0, valid && !!origin.position.ascending);
+          if (folderRequest.current !== id) return;
+          setView(next);
+        }
         applyPosition(valid ? origin.position : null);
         setTypeOrigins((origins) => origins.slice(0, -1));
         setBackTrail((trail) => rewindFolderTrail(trail, origin));
@@ -413,8 +445,11 @@ export default function App() {
       if (typeItem && path === view.folder) {
         await invoke("validate_type_item", { session: view.session, typeItem });
         if (folderRequest.current !== id) return;
+        const target = view.paging ? await readPage(view, 0, false, typeItem) : view;
+        if (folderRequest.current !== id) return;
         setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current, previousVisitId: backVisit?.id }]);
-        applyPosition(showTypeItem(view, typeItem));
+        setView(target);
+        applyPosition(showTypeItem(target, typeItem));
         requestAnimationFrame(() => main.current?.querySelector<HTMLElement>(
           '[data-inspect-path="' + CSS.escape(typeItem) + '"]',
         )?.focus());
@@ -439,6 +474,7 @@ export default function App() {
         ...args,
         preserve: [...picked],
         restoreTypeItem,
+        page: typeItem ? { focus: typeItem } : { page: saved?.page ?? 0, ascending: !!saved?.ascending },
       });
       history.current.set(view.folder, current);
       let restored = next.typeFocusValid === false ? null : saved;
@@ -874,6 +910,7 @@ export default function App() {
                   ascending={ascending}
                   onSort={() => {
                     const path = inspected ?? view.rows[0]?.path;
+                    if (view.paging) { void changePage(0, path, !ascending); return; }
                     setInspected(path ?? null);
                     const ordered = ascending
                       ? view.rows
@@ -910,7 +947,7 @@ export default function App() {
                     )
                   }
                   page={page}
-                  onPage={setPage}
+                  onPage={view.paging ? changePage : setPage}
                   inspected={inspected}
                   onInspect={setInspected}
                   failures={failures}

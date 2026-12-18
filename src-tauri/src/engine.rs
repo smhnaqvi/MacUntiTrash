@@ -1,5 +1,9 @@
 mod access;
 pub use access::Access;
+mod pages;
+pub use pages::PageRequest;
+mod catalog;
+pub use catalog::Catalog;
 mod file_types;
 use file_types::{Category, FileIndex};
 use serde_json::{json, Value};
@@ -128,7 +132,7 @@ pub enum Visit<'a> {
 
 #[cfg(test)]
 fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
-    measure_in_scope(path, cancel, None, &mut |_| {}, None)
+    measure_in_scope(path, cancel, None, &mut |_| {}, None, None)
 }
 
 fn measure_for_transfer(
@@ -140,10 +144,10 @@ fn measure_for_transfer(
     };
     let before = stamp(&local(path)?);
     let cancel = AtomicBool::new(false);
-    let observed = measure_in_scope(path, &cancel, None, report, None)?;
+    let observed = measure_in_scope(path, &cancel, None, report, None, None)?;
     // Compare another summary rather than keeping metadata for every entry.
     // The final root check also catches changes after its second listing.
-    if measure_in_scope(path, &cancel, None, report, None)? != observed
+    if measure_in_scope(path, &cancel, None, report, None, None)? != observed
         || stamp(&local(path)?) != before
     {
         return Err("Changed during review. Scan again before moving.".into());
@@ -157,6 +161,7 @@ fn measure_in_scope(
     startup: Option<&StartupDisk>,
     report: &mut dyn FnMut(Visit<'_>),
     mut types: Option<(&mut FileIndex, bool)>,
+    mut builder: Option<&mut catalog::Builder>,
 ) -> Result<Measure, String> {
     let mut result = Measure::default();
     let mut digest = DefaultHasher::new();
@@ -181,8 +186,16 @@ fn measure_in_scope(
                 index.record_package(&path, bytes, identity);
             }
         }
+        if let Some(b) = &mut builder { b.close_until(Some(&entry)); }
+        if startup.is_some() && entry.to_str().is_none() {
+            report(Visit::Skipped);
+            if let Some(b) = &mut builder { b.skip(&entry, false); }
+            record_skip(&mut result.skipped, &mut result.omitted, &entry);
+            continue;
+        }
         let Ok(m) = fs::symlink_metadata(&entry) else {
             report(Visit::Skipped);
+            if let Some(b) = &mut builder { b.skip(&entry, false); }
             record_skip(&mut result.skipped, &mut result.omitted, &entry);
             continue;
         };
@@ -201,14 +214,18 @@ fn measure_in_scope(
         )
             .hash(&mut digest);
         if !startup.map_or(m.dev() == dev, |disk| disk.allows(&entry, m.dev()))
-            || unavailable(&entry, &m)
+            // Match direct Scan Mac listings: a link named *.icloud is
+            // still a link, and its target is never inspected.
+            || (!(startup.is_some() && m.file_type().is_symlink()) && unavailable(&entry, &m))
         {
             report(Visit::Skipped);
+            if let Some(b) = &mut builder { b.skip(&entry, false); }
             record_skip(&mut result.skipped, &mut result.omitted, &entry);
             continue;
         }
         if m.file_type().is_symlink() {
             report(Visit::Skipped);
+            if let Some(b) = &mut builder { b.skip(&entry, true); }
             result.links += 1;
             continue;
         }
@@ -236,11 +253,14 @@ fn measure_in_scope(
                     active_package = Some((entry.clone(), key(&m), 0));
                 }
             }
+            if let Some(b) = &mut builder { b.directory(&entry, &m, active_package.is_some()); }
             let Ok(entries) = fs::read_dir(&entry) else {
                 report(Visit::Skipped);
+                if let Some(b) = &mut builder { b.skip(&entry, false); }
                 record_skip(&mut result.skipped, &mut result.omitted, &entry);
                 continue;
             };
+            if let Some(b) = &mut builder { b.opened(); }
             report(Visit::Folder(&entry));
             let start = pending.len();
             for child in entries {
@@ -252,14 +272,18 @@ fn measure_in_scope(
                     Err(_) => {
                         report(Visit::Entry(&entry));
                         report(Visit::Skipped);
+                        if let Some(b) = &mut builder { b.skip(&entry, false); }
                         record_skip(&mut result.skipped, &mut result.omitted, &entry);
                     }
                 }
             }
             // Stable traversal makes the metadata digest reproducible.
             pending[start..].sort_unstable();
+            // Match the ascending top-level order for shared file attribution.
+            if startup.is_some() { pending[start..].reverse(); }
         } else if m.is_file() {
             let bytes = m.blocks().saturating_mul(512);
+            if let Some(b) = &mut builder { b.file(&entry, &m, bytes); }
             if let Some((index, _)) = &mut types {
                 if index.count_file(&m) {
                     if let Some((_, _, package_bytes)) = &mut active_package {
@@ -278,6 +302,10 @@ fn measure_in_scope(
                     });
                 }
             }
+        } else if startup.is_some() {
+            report(Visit::Skipped);
+            if let Some(b) = &mut builder { b.skip(&entry, false); }
+            record_skip(&mut result.skipped, &mut result.omitted, &entry);
         }
     }
     if let (Some((index, _)), Some((path, identity, bytes))) = (types, active_package) {
@@ -288,6 +316,7 @@ fn measure_in_scope(
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Kind {
     Folder,
     File,
@@ -342,6 +371,7 @@ pub struct View {
     pub links: usize,
     pub note: String,
     pub volume_snapshot: Option<Value>,
+    pub catalog: Option<catalog::Catalog>,
     pub access: Access,
     unavailable_roots: Vec<PathBuf>,
     pub startup_scan: Option<Value>,
@@ -449,6 +479,7 @@ impl View {
             links: 0,
             note: String::new(),
             volume_snapshot: None,
+            catalog: None,
             access: Access::Full,
             unavailable_roots: Vec::new(),
             startup_scan: None,
@@ -462,7 +493,7 @@ impl View {
         cancel: &AtomicBool,
         allowed: bool,
     ) -> Result<(), String> {
-        self.add_in_scope(path, kind, cancel, allowed, None, &mut |_| {}, None)
+        self.add_in_scope(path, kind, cancel, allowed, None, &mut |_| {}, None, None)
     }
 
     fn add_in_scope(
@@ -474,6 +505,7 @@ impl View {
         startup: Option<&StartupDisk>,
         report: &mut dyn FnMut(Visit<'_>),
         index: Option<&mut FileIndex>,
+        builder: Option<&mut catalog::Builder>,
     ) -> Result<(), String> {
         let m = local(&path)?;
         let size = measure_in_scope(
@@ -482,6 +514,7 @@ impl View {
             startup,
             report,
             index.map(|index| (index, kind == Kind::Package)),
+            builder,
         )?;
         self.skipped += size.skipped;
         self.omitted
@@ -570,6 +603,7 @@ impl View {
         }
         items_in_order.sort_by(|a, b| a.as_ref().ok().cmp(&b.as_ref().ok()));
         let total = startup_root.then_some(items_in_order.len());
+        let mut builder = startup.as_ref().and_then(|_| catalog::Builder::new().ok());
         let mut index = FileIndex::default();
         for (handled, item) in items_in_order.into_iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
@@ -640,6 +674,7 @@ impl View {
                     startup.as_ref(),
                     report,
                     Some(&mut index),
+                    builder.as_mut(),
                 )
                 .is_err()
             {
@@ -656,6 +691,10 @@ impl View {
                 handled: total,
                 total,
             });
+        }
+        view.catalog = builder.and_then(catalog::Builder::finish);
+        if startup.is_some() && view.catalog.is_none() {
+            view.note = "Folder index unavailable. Opening a folder may require scanning it again.".into();
         }
         view.file_types = Some(index.finish());
         Ok(view)
@@ -703,6 +742,17 @@ impl View {
     pub fn park(&mut self) {
         self.retained.clear();
         self.retry_parents.clear();
+    }
+    // Category allocations count hard links once across all direct rows.
+    pub fn matches_child_summary(&self, child: &Self) -> bool {
+        self.entries.get(&child.folder).is_some_and(|row| {
+            row.identity == child.folder_id
+                && row.size.skipped == child.skipped
+                && row.size.links == child.links
+                && child.file_types.as_ref().is_some_and(|groups| {
+                    row.size.bytes == groups.iter().map(|group| group.bytes).sum::<u64>()
+                })
+        })
     }
     pub fn same_listing(&self, other: &Self) -> bool {
         self.folder_id == other.folder_id
@@ -833,20 +883,19 @@ impl View {
     pub fn bundle_present(&self) -> bool {
         self.entries.contains_key(&self.root)
     }
+    #[cfg(test)]
     pub fn output(&self, session: u64) -> Value {
-        let mut items: Vec<_> = self.entries.iter().collect();
-        items.sort_by_key(|(_, e)| std::cmp::Reverse(e.size.bytes));
-        let rows:Vec<_>=items.into_iter().map(|(p,e)|{
-            let (kind,reason)=e.kind.copy();
-            json!({"path":p,"name":p.file_name().and_then(|s|s.to_str()),"bytes":e.size.bytes,"category":kind,"reason":reason,
-                "browse":matches!(e.kind,Kind::Folder|Kind::Build),"selectable":e.selectable,"partial":e.size.skipped,"skippedLinks":e.size.links,
-                "sensitive":matches!(e.kind,Kind::Data|Kind::Container|Kind::File|Kind::Preferences)})
-        }).collect();
+        self.output_page(session, &PageRequest::default())
+    }
+
+    pub fn output_page(&self, session: u64, page: &PageRequest) -> Value {
+        let mut listing = self.listing(page);
         let file_types = self
             .file_types
             .as_ref()
             .map(|categories| categories.iter().map(Category::output).collect::<Vec<_>>());
-        json!({"unavailableRoots":self.unavailable_roots,"accessLabel":self.access.label(),"scanRoots":self.access.roots(),"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":rows,"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note,"fileTypes":file_types})
+        let output = json!({"unavailableRoots":self.unavailable_roots,"accessLabel":self.access.label(),"scanRoots":self.access.roots(),"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":listing["rows"].take(),"paging":listing["paging"].take(),"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note,"fileTypes":file_types});
+        output
     }
     pub fn known(&self, path: &Path) -> bool {
         self.entries.contains_key(path)

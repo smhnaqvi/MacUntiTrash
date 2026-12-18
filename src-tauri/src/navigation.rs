@@ -1,4 +1,4 @@
-use crate::engine::View;
+use crate::engine::{Catalog, View};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -37,11 +37,14 @@ struct Pending {
     type_item: Option<PathBuf>,
     cancel: Arc<AtomicBool>,
     loaded: Option<View>,
+    reload: bool,
 }
 
 #[derive(Default)]
 pub struct Navigation {
     root: Option<View>,
+    // A refreshed subtree supersedes the original index, even if indexing failed.
+    refreshed: Vec<(PathBuf, Option<Catalog>)>,
     recent: VecDeque<(usize, View)>,
     evicted: HashSet<PathBuf>,
     pending: Option<Pending>,
@@ -55,6 +58,19 @@ impl Navigation {
         self.recent.clear();
         self.evicted.clear();
         self.root = None;
+        self.refreshed.clear();
+    }
+
+    fn replace_catalog(&mut self, next: &View) {
+        if next.root != Path::new("/") { return; }
+        self.refreshed.retain(|(p, _)| !p.starts_with(&next.folder));
+        if next.folder != next.root {
+            self.refreshed.push((next.folder.clone(), next.catalog.clone()));
+            if self.refreshed.len() > MAX_RECENT {
+                let expired = self.refreshed.len() - MAX_RECENT - 1;
+                self.refreshed[expired].1 = None;
+            }
+        }
     }
 
     pub fn refresh(&mut self, old: &View, next: &View) -> bool {
@@ -63,6 +79,16 @@ impl Navigation {
             return true;
         }
         let unchanged = old.same_listing(next);
+        // Keep the original ancestor aggregates when the scan confirms the
+        // existing snapshot. A root scan always starts a new index.
+        let expired = self.refreshed.iter().any(|(path, index)| {
+            index.is_none() && (old.folder.starts_with(path) || path.starts_with(&old.folder))
+        });
+        if !unchanged || old.folder == old.root
+            || old.catalog.is_none() || (expired && next.catalog.is_some())
+        {
+            self.replace_catalog(next);
+        }
         self.cancel();
         self.recent.retain(|(_, v)| {
             let discard = v.folder.starts_with(&old.folder)
@@ -98,6 +124,19 @@ impl Navigation {
     }
 
     // Preparation never grants access to a new view or changes the displayed session.
+    pub fn catalog(&self, current: &View, path: &Path) -> Option<Catalog> {
+        if current.root != Path::new("/") || path == current.root { return None; }
+        // A new scan covers descendants only. Neither its own listing nor
+        // ancestor aggregates can be recovered from the older snapshot.
+        if self.refreshed.iter().any(|(p, _)| p.starts_with(path)) {
+            return None;
+        }
+        if let Some((_, index)) = self.refreshed.iter().rev().find(|(p, _)| path.starts_with(p)) {
+            return index.clone();
+        }
+        self.root.as_ref().unwrap_or(current).catalog.clone()
+    }
+
     pub fn begin(
         &mut self,
         current: &View,
@@ -125,7 +164,12 @@ impl Navigation {
             return Err("The startup overview is unavailable. Run Scan Mac again.".into());
         }
         let evicted = self.evicted.len() >= MAX_EVICTED || self.evicted.contains(path);
-        if !cached && !reload && (evicted || snapshot.is_some()) {
+        let missing = if current.root == Path::new("/") {
+            self.catalog(current, path).is_none()
+        } else {
+            evicted
+        };
+        if !cached && !reload && (snapshot.is_some() || missing) {
             return Ok(Preparation::ReloadRequired);
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -135,6 +179,7 @@ impl Navigation {
             type_item: type_item.map(Path::to_owned),
             cancel: cancel.clone(),
             loaded: None,
+            reload,
         });
         Ok(if cached {
             Preparation::Cached
@@ -190,11 +235,25 @@ impl Navigation {
         next.keep_picks(current, picks)?;
         let mut old = std::mem::replace(current, next);
         old.park();
+        let refreshed = pending.reload && current.root == Path::new("/");
+        let incompatible = refreshed && path.starts_with(&old.folder)
+            && !old.matches_child_summary(current);
+        if refreshed {
+            self.replace_catalog(current);
+            self.recent.retain(|(_, v)| {
+                !v.folder.starts_with(path)
+                    && (!path.starts_with(&v.folder) || (!incompatible && old.folder.starts_with(&v.folder)))
+            });
+        }
         // An explicit reload can replace a stale snapshot still in recent.
         self.recent
             .retain(|(_, v)| v.folder != old.folder && v.folder != path);
         if old.folder == old.root {
             self.root = Some(old);
+        } else if incompatible || (refreshed && old.folder.starts_with(path)
+            && (current.catalog.is_some() || !current.matches_child_summary(&old))) {
+            // The previous folder is part of the replaced snapshot.
+            return Ok(());
         } else {
             let units = old.snapshot_units();
             self.recent.push_front((units, old));

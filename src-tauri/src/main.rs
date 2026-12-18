@@ -94,7 +94,11 @@ fn startup_volume() -> Value {
 }
 
 fn output_with_volume(view: &mut View, session: u64) -> Value {
-    let mut output = view.output(session);
+    output_with_page(view, session, &Default::default())
+}
+
+fn output_with_page(view: &mut View, session:u64, page:&engine::PageRequest) -> Value {
+    let mut output = view.output_page(session,page);
     if view.app_id.is_some() && view.bundle_present() {
         if let Some(path) = view.root.to_str().and_then(|s| CString::new(s).ok()) {
             let mut buffer = vec![0u8; 65536];
@@ -390,10 +394,11 @@ async fn prepare_folder(
 ) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
-        let (root, access, cancel) = {
+        let (root, access, catalog, cancel) = {
             let mut slot = state.view.lock().unwrap();
             let current = checked(&mut slot, session)?;
-            let cancel = match state.navigation.lock().unwrap().begin(
+            let mut navigation = state.navigation.lock().unwrap();
+            let cancel = match navigation.begin(
                 current, &path, request, reload, type_item.as_deref(),
             )? {
                 Preparation::Cached => {
@@ -406,8 +411,21 @@ async fn prepare_folder(
                 }
                 Preparation::Load(cancel) => cancel,
             };
-            (current.root.clone(), current.access.clone(), cancel)
+            let catalog = if reload { None } else { navigation.catalog(current, &path) };
+            (current.root.clone(), current.access.clone(), catalog, cancel)
         };
+        if let Some(index) = catalog {
+            if let Some(next) = index.load(&path, access.clone(), &cancel)? {
+                let mut slot = state.view.lock().unwrap();
+                checked(&mut slot, session)?;
+                state.navigation.lock().unwrap().finish_load(request, next)?;
+                navigation_trace("index_hit", request, 0, 0, 0);
+                return Ok("ready");
+            }
+            state.navigation.lock().unwrap().cancel_request(request);
+            navigation_trace("reload_required", request, 0, 0, 0);
+            return Ok("reloadRequired");
+        }
         let trace = cfg!(debug_assertions) && std::env::var_os("SPACEGLANCE_NAV_TRACE").is_some();
         let mut entries = 0;
         let mut directories = 0;
@@ -438,6 +456,19 @@ async fn prepare_folder(
 }
 
 #[tauri::command]
+async fn folder_page(app: AppHandle, session: u64, page: engine::PageRequest) -> Result<Value,String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<State>();
+        let mut slot = state.view.lock().unwrap();
+        let view = checked(&mut slot, session)?;
+        if view.root != Path::new("/") || view.folder == view.root {
+            return Err("Choose a scanned Mac folder.".into());
+        }
+        Ok(view.listing(&page))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn activate_folder(
     app: AppHandle,
     session: u64,
@@ -446,6 +477,7 @@ async fn activate_folder(
     preserve: Vec<PathBuf>,
     type_item: Option<PathBuf>,
     restore_type_item: Option<PathBuf>,
+    page: Option<engine::PageRequest>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
@@ -462,7 +494,8 @@ async fn activate_folder(
         navigation_trace("activate", request, 0, 0, 0);
         let current = slot.1.as_mut().unwrap();
         let type_focus_valid = restore_type_item.as_deref().map(|item| current.known_type_item(item));
-        let mut output = output_with_volume(current, session);
+        let page = page.filter(|_| type_focus_valid != Some(false)).unwrap_or_default();
+        let mut output = output_with_page(current, session, &page);
         if let Some(valid) = type_focus_valid {
             output["typeFocusValid"] = json!(valid);
         }
@@ -588,6 +621,7 @@ fn main() {
             validate_type_item,
             prepare_folder,
             activate_folder,
+            folder_page,
             stop_scan,
             reveal_in_finder,
             selection_bytes,

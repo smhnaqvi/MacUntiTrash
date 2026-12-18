@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ROWS_PER_PAGE as PAGE,
   elapsedTime,
@@ -30,7 +31,7 @@ interface ResultsProps {
   onTypeParent: (path: string) => void;
   onBackToTypes?: () => void;
   page: number;
-  onPage: (page: number) => void;
+  onPage: (page: number, focus?: string) => void;
   inspected: string | null;
   onInspect: (path: string | null) => void;
   ascending: boolean;
@@ -107,16 +108,17 @@ function rowIcon(row: Row) {
 }
 
 function AllocationMap({
-  rows,
+  view,
   total,
   selected,
   onInspect,
 }: {
-  rows: Row[];
+  view: View;
   total: number;
   selected?: string;
   onInspect: (row: Row) => void;
 }) {
+  const rows = view.paging?.leading ?? view.rows;
   // Native results are largest first. Keep each color tied to its path when the table sorts.
   const { leading, remainder, otherBytes } = useMemo(() => {
     const positive = rows.filter((row) => row.bytes > 0);
@@ -127,13 +129,25 @@ function AllocationMap({
       otherBytes: remainder.reduce((sum, row) => sum + row.bytes, 0),
     };
   }, [rows]);
-  const active = useMemo(
-    () => remainder.some((row) => row.path === selected) ? "" : selected,
-    [remainder, selected],
-  );
+  const active = selected && !leading.some(row => row.path === selected) ? "" : selected;
   const [more, setMore] = useState(false);
   const [hovered, setHovered] = useState<string | null>(null);
   const [page, setPage] = useState(0);
+  const [otherRows, setOtherRows] = useState<Row[]>([]);
+  const [error, setError] = useState("");
+  const remote = !!view.paging;
+  const others = view.paging ? view.paging.positive - leading.length : remainder.length;
+  useEffect(() => {
+    if (!remote || !more) return;
+    let active = true;
+    setOtherRows([]);
+    setError("");
+    void invoke<{ rows: Row[] }>("folder_page", {
+      session: view.session, page: { page, others: true },
+    }).then(result => { if (active) setOtherRows(result.rows); })
+      .catch(reason => { if (active) setError(String(reason)); });
+    return () => { active = false; };
+  }, [remote, more, view.session, page]);
   if (!leading.length) return <p>No measured allocations to display.</p>;
   const items = leading.map((row, i) => ({
     label: row.name,
@@ -142,10 +156,10 @@ function AllocationMap({
     color: (i % 3) + 1,
     activate: () => onInspect(row),
   }));
-  if (remainder.length)
+  if (others)
     items.push({
-      label: count(remainder.length) + " other items",
-      bytes: otherBytes,
+      label: count(others) + " other items",
+      bytes: remote ? total - leading.reduce((sum,row) => sum + row.bytes, 0) : otherBytes,
       path: "",
       color: 4,
       activate: () => setMore(true),
@@ -196,7 +210,8 @@ function AllocationMap({
       {more && (
         <div className="other-items">
           <h2>Other items</h2>
-          {remainder.slice(page * PAGE, (page + 1) * PAGE).map((row) => (
+          {error && <p role="alert">{error}</p>}
+          {(remote ? otherRows : remainder.slice(page * PAGE, (page + 1) * PAGE)).map((row) => (
             <button
               className="map-row"
               key={row.path}
@@ -208,7 +223,7 @@ function AllocationMap({
               {row.name} · {size(row.bytes)} · {share(row.bytes, total)}
             </button>
           ))}
-          <Pages page={page} total={remainder.length} onPage={setPage} />
+          <Pages page={page} total={others} onPage={setPage} />
           <button onClick={() => setMore(false)}>Close other items</button>
         </div>
       )}
@@ -273,21 +288,22 @@ export default function Results({
   );
   const sorted = useMemo(
     () =>
-      ascending ? [...view.rows].sort((a, b) => a.bytes - b.bytes) : view.rows,
-    [view.rows, ascending],
+      ascending && !view.paging ? [...view.rows].sort((a, b) => a.bytes - b.bytes) : view.rows,
+    [view.rows, view.paging, ascending],
   );
-  const visiblePage = Math.min(
+  const rowCount = view.paging?.count ?? sorted.length;
+  const visiblePage = view.paging?.page ?? Math.min(
     page,
-    Math.max(0, Math.ceil(sorted.length / PAGE) - 1),
+    Math.max(0, Math.ceil(rowCount / PAGE) - 1),
   );
-  const rows = sorted.slice(visiblePage * PAGE, (visiblePage + 1) * PAGE);
+  const rows = view.paging ? sorted : sorted.slice(visiblePage * PAGE, (visiblePage + 1) * PAGE);
   const selected = view.rows.find((row) => row.path === inspected) ?? rows[0];
-  const total = view.rows.reduce((sum, row) => sum + row.bytes, 0);
+  const total = view.paging?.total ?? view.rows.reduce((sum, row) => sum + row.bytes, 0);
   const up = view.scanRoots?.includes(view.folder) ? "/" : parent(view.folder);
   const upName = up === "/" && view.scanRoots ? "Storage overview" : basename(up);
   const overview = view.root === "/" && view.folder === "/";
   const folder = basename(view.folder);
-  const omitted = [...new Set(view.omitted)].filter(
+  const omitted = [...new Set(view.paging?.omitted ?? view.omitted)].filter(
     (path) =>
       parent(path) === view.folder &&
       !view.rows.some((row) => row.path === path),
@@ -296,13 +312,14 @@ export default function Results({
   const hasMap =
     !types && !view.app &&
     !overview &&
-    (view.folder === view.root || view.rows.some((row) => row.browse));
+    (view.folder === view.root || view.paging?.folders || view.rows.some((row) => row.browse));
   function showInspector(opener: HTMLElement) {
     inspectorOpener.current = opener;
     setSheet("inspector");
   }
   function inspectFromMap(row: Row) {
     setSheet(null);
+    if (view.paging) { onPage(0, row.path); return; }
     onPage(Math.floor(sorted.indexOf(row) / PAGE));
     onInspect(row.path);
     requestAnimationFrame(() =>
@@ -336,6 +353,7 @@ export default function Results({
 
   function showPage(next: number) {
     onPage(next);
+    if (view.paging) return;
     const first = sorted[next * PAGE];
     if (!first) return;
     onInspect(first.path);
@@ -417,7 +435,7 @@ export default function Results({
   );
   const map = (
     <AllocationMap
-      rows={view.rows}
+      view={view}
       total={total}
       selected={selected?.path}
       onInspect={inspectFromMap}
@@ -660,7 +678,7 @@ export default function Results({
                 </span>
               </div>
             ))}
-            <Pages page={visiblePage} total={sorted.length} onPage={showPage} />
+            <Pages page={visiblePage} total={rowCount} onPage={showPage} />
           </section>
           {view.note && <p>{view.note}</p>}
         </>
@@ -753,7 +771,7 @@ export default function Results({
                     </tr>
                   ))}
                   {visiblePage ===
-                    Math.max(0, Math.ceil(sorted.length / PAGE) - 1) &&
+                    Math.max(0, Math.ceil(rowCount / PAGE) - 1) &&
                     omitted.map((path) => (
                       <tr key={path}>
                         <td>
@@ -777,7 +795,7 @@ export default function Results({
               )}
               <Pages
                 page={visiblePage}
-                total={sorted.length}
+                total={rowCount}
                 onPage={showPage}
               />
             </div>
@@ -844,7 +862,7 @@ export default function Results({
         >
           <p className="path">{view.folder}</p>
           <strong>
-            {size(total)} allocated across {count(view.rows.length)} listed
+            {size(total)} allocated across {count(rowCount)} listed
             items
           </strong>
           <p>
