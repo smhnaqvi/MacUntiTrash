@@ -1,0 +1,66 @@
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK
+Identity and SHA verified MVP06/alpha/Studio.app
+Identity and SHA verified MVP06/Library/Caches/org.alpha.studio
+Identity and SHA verified MVP06/beta/Studio.app
+Identity and SHA verified MVP06/Library/Application Support/org.alpha.studio
+Identity and SHA verified MVP06/Library/Containers/org.alpha.studio
+Identity and SHA verified MVP06/Library/Caches/org.beta.studio
+Identity and SHA verified MVP06/Library/Group Containers/group.org.studio
+App picker ready
+Synthetic selection submitted
+Library picker ready
+Synthetic selection submitted
+org.alpha.studio visible=true
+org.beta.studio visible=false
+group.org.studio visible=false
+Verified all exact synthetic paths in the confirmation
+Verified all exact synthetic paths in the confirmation
+Pressed Move to Trash inside the verified confirmation
+2 items moved to Trash
+2 items moved to Trash
+Moved · 2
+Identity and SHA verified MVP06/beta/Studio.app
+Identity and SHA verified MVP06/Library/Application Support/org.alpha.studio
+Identity and SHA verified MVP06/Library/Containers/org.alpha.studio
+Identity and SHA verified MVP06/Library/Caches/org.beta.studio
+Identity and SHA verified MVP06/Library/Group Containers/group.org.studio
+Restored and reverified MVP06/alpha/Studio.app
+Restored and reverified MVP06/Library/Caches/org.alpha.studio
+Start heading ready
+Folder picker requested
+Synthetic selection submitted
+Verified all exact synthetic paths in the confirmation
+Synthetic file edited to 12 KiB allocated after dialog verification.
+Verified all exact synthetic paths in the confirmation
+Pressed Move to Trash inside the verified confirmation
+Immediate second press returned AX status: -25202
+1 item moved to Trash
+1 item moved to Trash
+1 confirmed still in place · 1 skipped
+Moved · 1
+Changed since review. Scan again before moving.
+1 item moved to Trash
+1 item moved to Trash
+1 confirmed still in place · 1 skipped
+Moved · 1
+Changed since review. Scan again before moving.
+Actual isolated Trash transfer and exclusive restore verified by identity and SHA. Edited and protected files preserved.
+Native Recheck Item refreshed the changed synthetic file to 12 KiB.
+Start heading ready
+Folder picker requested
+Picker enabled Open after confirmed Go To
+Pressed Open in 101.3 ms
+Pressed Cancel inside AXWebArea
+AX roles while sampling: ["AXApplication", "AXButton", "AXGroup", "AXHeading", "AXProgressIndicator", "AXScrollArea", "AXStaticText", "AXWebArea", "AXWindow"]
+Native cancel-to-message 12.6 ms
+Native restart picker requested
+Synthetic selection submitted
+File Types > Videos > Original.mov containing folder C > Back to Videos passed
+Start heading ready
+Window dimensions: 1040 × 720
+QA/evidence/phase2/release-start.png
+  pixelWidth: 2304
+  pixelHeight: 1664
+91438 QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK

@@ -1,0 +1,14 @@
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK
+Start heading ready
+Folder picker requested
+Picker enabled Open after confirmed Go To
+Pressed Open in 101.3 ms
+Pressed Cancel inside AXWebArea
+AX roles while sampling: ["AXApplication", "AXButton", "AXGroup", "AXHeading", "AXProgressIndicator", "AXScrollArea", "AXStaticText", "AXWebArea", "AXWindow"]
+Native cancel-to-message 13.8 ms
+Native restart picker requested
+Synthetic selection submitted
+File Types > Videos > Original.mov containing folder C > Back to Videos passed
+Requested Finder reveal for synthetic Original.mov
+Finder selected the exact synthetic file
+No navigation or walk was added by Finder reveal.

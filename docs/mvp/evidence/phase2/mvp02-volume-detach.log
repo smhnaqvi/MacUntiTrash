@@ -1,0 +1,15 @@
+created: QA/evidence/phase2/DisconnectQA.sparseimagehdiutil: WARNING: 'hdiutil create -size -volname ...' is deprecated. Please use 'diskutil image create from/blank -size --volumeName ...' instead.
+
+hdiutil: WARNING: 'hdiutil attach -nobrowse -mountpoint ...' is deprecated. Please use 'diskutil image attach --mountOptions nobrowse --mountPoint ...' instead.
+/dev/disk6          	GUID_partition_scheme
+/dev/disk6s1        	Apple_APFS
+/dev/disk7          	EF57347C-0000-11AA-AA11-0030654
+/dev/disk7s1        	41504653-0000-11AA-AA11-0030654	QA/evidence/phase2/disconnect-volume
+Folder picker requested
+Synthetic selection submitted
+Verified native fixture message: sample.txt
+hdiutil: WARNING: 'hdiutil detach ...' is deprecated. Please use 'diskutil eject ...' instead.
+"disk6" ejected.
+Unknown command
+Requested native refresh after intentional fixture-volume detach.
+Verified native fixture message: No such file or directory

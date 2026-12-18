@@ -1,0 +1,18 @@
+Device Identifier:         disk5s1
+   Volume Name:               SpaceGlanceQA
+   Mount Point:               QA/evidence/phase2/volume
+QA/build-target/debug/bundle/macos/SpaceGlance.app/Contents/MacOS/spaceglance: OK
+Start heading ready
+Folder picker requested
+Synthetic selection submitted
+Verified all exact synthetic paths in the confirmation
+Synthetic file edited to 12 KiB allocated after dialog verification.
+Verified all exact synthetic paths in the confirmation
+Pressed Move to Trash inside the verified confirmation
+1 item moved to Trash
+1 item moved to Trash
+1 confirmed still in place · 1 skipped
+Moved · 1
+Changed since review. Scan again before moving.
+Actual isolated Trash transfer and exclusive restore verified by identity and SHA. Edited and protected files preserved.
+Native Recheck Item refreshed the changed synthetic file to 12 KiB.

@@ -1,0 +1,67 @@
+{
+  "QA/evidence/phase2/volume/MVP06/alpha/Studio.app": {
+    "id": [
+      16777239,
+      579
+    ],
+    "files": {
+      "Contents/Info.plist": "ee6d7255554f8ebadca6a6d7beaf7bc900aa9c879c286e02e5700883ef2d93f0",
+      "Contents/MacOS/Studio": "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb"
+    }
+  },
+  "QA/evidence/phase2/volume/MVP06/Library/Caches/org.alpha.studio": {
+    "id": [
+      16777239,
+      586
+    ],
+    "files": {
+      "tile": "a2e659dacb4691e887ac0139f8893d04764ee197d70fb73d3190d56113d18e3e"
+    }
+  },
+  "QA/evidence/phase2/volume/MVP06/beta/Studio.app": {
+    "id": [
+      16777239,
+      594
+    ],
+    "files": {
+      "Contents/Info.plist": "b6860838c2385f2ae45f989619464cf041fe1cbd172c8920abe64a30130945a0",
+      "Contents/MacOS/Studio": "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb"
+    }
+  },
+  "QA/evidence/phase2/volume/MVP06/Library/Application Support/org.alpha.studio": {
+    "id": [
+      16777239,
+      591
+    ],
+    "files": {
+      "only-copy": "4a0a339b0c6d0553897752a84115adc81c75812e1743eb2519258e5000f70deb"
+    }
+  },
+  "QA/evidence/phase2/volume/MVP06/Library/Containers/org.alpha.studio": {
+    "id": [
+      16777239,
+      611
+    ],
+    "files": {
+      "preserve.txt": "d867b624d724fc53162b696ca5c10e1c23ece01ebf1807943b760d6f43168ac2"
+    }
+  },
+  "QA/evidence/phase2/volume/MVP06/Library/Caches/org.beta.studio": {
+    "id": [
+      16777239,
+      599
+    ],
+    "files": {
+      "tile": "a2e659dacb4691e887ac0139f8893d04764ee197d70fb73d3190d56113d18e3e"
+    }
+  },
+  "QA/evidence/phase2/volume/MVP06/Library/Group Containers/group.org.studio": {
+    "id": [
+      16777239,
+      605
+    ],
+    "files": {
+      "Shared project": "a4d26868017c0ccffe2efe50944ef4211834660cca834c6e9f86dec6a88246fa"
+    }
+  }
+}

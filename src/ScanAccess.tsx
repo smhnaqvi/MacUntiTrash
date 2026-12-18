@@ -1,0 +1,95 @@
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import Sheet from "./Sheet";
+
+export type Access = { mode: "limited" | "custom" | "full"; folders: string[] };
+const key = "spaceglance.scanAccess.v1";
+
+export function readAccess(): Access | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (saved?.mode === "limited" || saved?.mode === "full")
+      return { mode: saved.mode, folders: [] };
+    if (saved?.mode === "custom" && Array.isArray(saved.folders) &&
+      saved.folders.length && saved.folders.every((p: unknown) => typeof p === "string" && p.startsWith("/")))
+      return { mode: "custom", folders: saved.folders };
+  } catch { /* Ask again if storage is unavailable or malformed. */ }
+  return null;
+}
+
+const modes = [
+  ["limited", "Limited Access", "Scan /Applications, /System/Applications, /System/Library and /usr. Skip home folders."],
+  ["custom", "Custom Access", "Scan only the folders you choose on the startup disk."],
+  ["full", "Full Disk Access", "Scan the startup disk, including personal folders macOS allows SpaceGlance to read."],
+] as const;
+
+export default function ScanAccess({ first, onClose, onSave, unavailable }: {
+  unavailable: string[];
+  first: boolean;
+  onClose: () => void;
+  onSave: (access: Access) => void;
+}) {
+  const [saved] = useState(readAccess);
+  const [mode, setMode] = useState<Access["mode"]>(saved?.mode ?? "limited");
+  const [folders, setFolders] = useState(saved?.folders ?? []);
+  const [retry, setRetry] = useState(unavailable);
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState("");
+
+  async function configure() {
+    setWaiting(true);
+    setError("");
+    try {
+      if (mode === "full") await invoke("open_disk_access");
+      else {
+        const picked = await invoke<string[] | null>("choose_scan_folders");
+        if (picked) {
+          setFolders([...new Set([...folders, ...picked])]);
+          setRetry(retry.filter(path => !picked.includes(path)));
+        }
+      }
+    } catch (reason) { setError(String(reason)); }
+    finally { setWaiting(false); }
+  }
+  function save() {
+    const access = { mode, folders: mode === "custom" ? folders : [] };
+    try { localStorage.setItem(key, JSON.stringify(access)); }
+    catch { setError("Could not save your choice on this Mac. Try again."); return; }
+    onSave(access);
+  }
+
+  return (
+    <Sheet className="access-sheet" title={first ? "What should Scan Mac include?" : "Settings · Scan Mac"}
+      closeLabel="Cancel" onClose={() => { if (!waiting) onClose(); }}
+      action={<button className="primary" disabled={waiting || (mode === "custom" && !folders.length)}
+        onClick={save}>{first ? "Save and Scan" : "Save"}</button>}>
+      <fieldset className="access-options" disabled={waiting}>
+        <legend className="sr-only">Scan Mac access</legend>
+        {modes.map(([id, name, detail]) => (
+          <label key={id}>
+            <input type="radio" name="access" value={id} checked={mode === id}
+              onChange={() => { setError(""); setMode(id); }} />
+            <span><strong>{name}</strong><small>{detail}</small></span>
+          </label>
+        ))}
+      </fieldset>
+      {mode === "custom" && <>
+        {folders.map(path => <div key={path} className="access-path">
+          <div><bdi>{path}</bdi>
+            {retry.includes(path) && <small className="warning">Unavailable · Select again using Add Folders, or remove this path.</small>}
+          </div>
+          <button disabled={waiting} aria-label={"Remove " + path}
+            onClick={() => setFolders(folders.filter(p => p !== path))}>Remove</button>
+        </div>)}
+        <button disabled={waiting} onClick={configure}>Add Folders…</button>
+        {!!unavailable.length && <small>Save, then run Scan Mac again to check access.</small>}
+      </>}
+      {mode === "full" && <>
+        <p>In System Settings → Privacy &amp; Security → Full Disk Access, enable SpaceGlance. Reopen it if asked. Without permission, macOS may prompt you or skip files.</p>
+        <button disabled={waiting} onClick={configure}>Open System Settings…</button>
+      </>}
+      {error && <p role="alert" className="warning">{error}</p>}
+      <small>{first ? "Change this later in Settings." : "Changes clear Mac results when the current scan ends. They do not interrupt a running scan."} This choice does not grant or revoke macOS permissions.</small>
+    </Sheet>
+  );
+}

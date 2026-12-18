@@ -2,19 +2,23 @@
 
 ![SpaceGlance icon](src-tauri/icons/128x128.png)
 
-SpaceGlance is a macOS app that shows which items occupy space inside a folder you choose. It scans locally and lets you review and move selected items to Trash.
+SpaceGlance is a macOS utility for finding large folders, comparing file types and reviewing applications. Scan Mac shows accessible startup locations in read-only mode. Scan a Folder and Review an App open native pickers.
 
-> [!IMPORTANT]
-> Mac App Store preparation is in progress. A signed, sandboxed build must be tested before submission.
+## Getting started
 
-## Features
+On macOS 12 or later, start with a small test folder. Select a chart segment to inspect it, then use File Types to locate specific files. Allocation shares use the listed items as their denominator. The startup capacity meter shows volume usage separately. Returning from Start restores the current results without starting another scan.
 
-- Choose a folder with the native macOS picker; only that folder is scanned.
-- See the allocated size of each top-level item larger than 10 MB. Every finding is marked **REVIEW**.
-- Reveal an item in Finder or move it to Trash after confirmation. Space is usually freed when Trash is emptied.
-- Stop a running scan and see a count of items that could not be read.
+Open **SpaceGlance → About SpaceGlance** for the installed version, build and developer website. Use Escape or Command-W to close the panel.
 
-The app does not upload scan results or create cleanup scripts. It uses React, TypeScript, Tailwind, Tauri, and Rust.
+## What you can review
+
+- Choose a folder with the native picker. Click a segment of the size chart to inspect its item, or open a folder to explore its children. Returning to a folder restores your position. The separate checkboxes keep a running Trash selection across folders. Symbolic links are skipped. Packages stay together.
+- Look for Cargo incremental outputs inside a project. The review requires a manifest, the Cargo target cache signature, profile fingerprints and recognized compiler files. Moving the output can slow the next build. Stop active builds first.
+- Choose an application bundle, then optionally grant access to a user Library. Review the bundle, exact-ID caches, preferences, application support and private containers independently. Shared groups and external helpers are outside this review. Check the publisher’s uninstall instructions.
+- Nothing is preselected. Inspect the paths and consequences before confirming. The app checks the reviewed metadata again and reports each move or failure. Scan again to review changed items.
+- Sizes are observed allocated file blocks. The selection total counts a hard-linked inode once. APFS clones and snapshots can share storage. Moving to Trash does not measure free space. Before emptying Trash, drag an item back in Finder or use Put Back if offered.
+
+A native development build has been tested with synthetic files. An Apple Distribution signed, sandboxed App Store build still needs separate validation. The app processes scan results locally.
 
 ## Develop
 
@@ -26,6 +30,10 @@ npm run tauri dev
 ```
 
 Check changes with `npm run build` and `cargo test --manifest-path src-tauri/Cargo.toml --locked`.
+
+## Local build and rollback
+
+Run `npm run tauri -- build --bundles app` to build a local application without changing the version. The default output is `src-tauri/target/release/bundle/macos/SpaceGlance.app`. A local build has no distribution guarantee. For a signed distribution DMG, verify the signature and notarization before copying SpaceGlance to Applications. Keep the previous verified application until testing is complete. To roll back, quit SpaceGlance and restore that copy. Replacing the app does not undo Trash operations.
 
 ## Mac App Store build
 
