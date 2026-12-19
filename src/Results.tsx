@@ -505,7 +505,7 @@ export default function Results({
           event.currentTarget.querySelector<HTMLButtonElement>(".row-target")?.focus({ preventScroll: true });
         }}
         onDoubleClick={(event) => {
-          if ((event.target as Element).closest("input, .row-info")) return;
+          if ((event.target as Element).closest("input, .info-cell")) return;
           activate(event.currentTarget.querySelector<HTMLButtonElement>(".row-target")!);
         }}>
         <td>
@@ -564,6 +564,12 @@ export default function Results({
           )}
         </td>
         <td className="info-cell">
+          <button className="flat row-finder" aria-label={"Show " + name + " in Finder"}
+            title="Show in Finder" disabled={busy} onClick={(event) => {
+              if (event.detail <= 1) onReveal(row.path);
+            }}>
+            <Icon name="external" size={16} />
+          </button>
           <button className="flat row-info" aria-label={"Get Info for " + name}
             title="Get Info" onClick={(event) => {
               onInspect(row.path);
@@ -758,7 +764,7 @@ export default function Results({
                       </button>
                     </th>
                     <th scope="col" className="share-cell">Share<span className="sr-only"> of listed allocation</span></th>
-                    <th scope="col" className="info-cell"><span className="sr-only">Details</span></th>
+                    <th scope="col" className="info-cell"><span className="sr-only">Actions</span></th>
                   </tr>
                 </thead>
                 <tbody>

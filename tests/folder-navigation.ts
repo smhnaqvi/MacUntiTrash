@@ -303,6 +303,14 @@ async function run() {
     assert(!document.querySelector("dialog[open], aside.inspector") &&
       opener.hasAttribute("aria-current") && heading() === "Storage overview",
       "A single click should just select the row");
+    const finder = opener.closest("tr")!.querySelector<HTMLButtonElement>(".row-finder")!;
+    for (const [index, type] of ["click", "click", "dblclick"].entries()) {
+      finder.dispatchEvent(new MouseEvent(type, { bubbles: true, detail: index === 0 ? 1 : 2 }));
+    }
+    await frame();
+    assert(calls.filter(c => c.cmd === "reveal_in_finder" && c.args.path === "/" + name).length === 1 &&
+      !document.querySelector("dialog[open]") && heading() === "Storage overview",
+      "Finder must reveal only the requested row once without navigating");
     const info = opener.closest("tr")!.querySelector<HTMLButtonElement>(".row-info")!;
     info.click();
     const sheet = await until(

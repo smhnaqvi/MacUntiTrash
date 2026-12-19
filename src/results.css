@@ -41,7 +41,7 @@
 .table-scroll .status-heading { width: 142px; }
 .table-scroll .size-heading { width: 128px; text-align: end; }
 .table-scroll .share-cell { width: clamp(112px, 20%, 300px); text-align: end; }
-.table-scroll .info-cell { width: 38px; padding: 0 5px; }
+.table-scroll .info-cell { width: 68px; padding: 0 4px; white-space: nowrap; }
 .table-scroll td:nth-child(2), .share-cell { font-size: 12px; color: var(--muted); }
 .table-scroll td.warning { color: var(--warn); }
 .row-status { display: flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
@@ -54,8 +54,9 @@
 .table-scroll tbody tr:not(.inspected):has(.row-target):hover { background: var(--chrome); }
 .table-scroll button.row-target { min-height: 28px; border-radius: 3px; }
 .table-scroll button.row-target:hover { background: transparent; }
-.table-scroll button.row-info { width: 28px; height: 28px; color: var(--muted); }
-.table-scroll button.row-info:hover, .table-scroll button.row-info:focus-visible { color: var(--accent); }
+.table-scroll .info-cell button { vertical-align: middle; width: 28px; height: 28px; color: var(--muted); }
+.table-scroll .row-finder { margin-inline-end: 4px; }
+.table-scroll .info-cell button:is(:enabled:hover, :focus-visible) { color: var(--accent); }
 .table-scroll button:focus-visible { outline-offset: -1px; }
 .table-scroll .sort { min-height: 26px; gap: 4px; }
 .table-scroll .sort .icon img { width: 14px; }
@@ -131,7 +132,7 @@ button.row-target { min-height: 25px; justify-content: start; min-width: 0; flex
   .table-scroll .size-heading { width: 88px; }
   .table-scroll .sort { font-size: 0; gap: 0; }
   .table-scroll .sort::before { content: "Size"; font-size: 11px; margin-right: 4px; }
-  .table-scroll .status-heading { width: 116px; }
+  .table-scroll .status-heading { width: clamp(80px, 23vw, 116px); }
   .row-status { gap: 3px; font-size: 11px; }
   .app-item .item-bytes { flex: 0 1 88px; }
 }
