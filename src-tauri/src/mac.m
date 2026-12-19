@@ -52,3 +52,12 @@ bool sg_app_icon(const char *path, char *out, size_t capacity) {
         return [[png base64EncodedStringWithOptions:0] getCString:out maxLength:capacity encoding:NSASCIIStringEncoding];
     }
 }
+
+int sg_data_uuid(char *buffer, size_t capacity) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:@"/System/Volumes/Data"];
+        NSString *uuid = nil;
+        return [url getResourceValue:&uuid forKey:NSURLVolumeUUIDStringKey error:nil]
+            && [uuid getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
+    }
+}

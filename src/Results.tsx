@@ -9,6 +9,7 @@ import {
 import type { FileTypeCategory, FileTypesPosition, Row, View, VolumeStats } from "./model";
 import { enterRows, useMotion } from "./motion";
 import Icon from "./Icon";
+import { scanDate } from "./ScanHistory";
 import Sheet from "./Sheet";
 import { StartupVolume } from "./StorageBars";
 import { FolderFacts, FolderHeading } from "./FolderDetails";
@@ -593,6 +594,10 @@ export default function Results({
         (view.app ? "app-results" : overview ? "overview" : "folder-results")
       }
     >
+      {view.savedAt && <div className="saved-bar">
+        <span><strong>Saved scan</strong> · {scanDate(view.savedAt)} · Read-only</span>
+        <button disabled={busy} onClick={onRefresh}>Scan Again</button>
+      </div>}
       <header className="results-heading">
         <h1 id="result-heading" tabIndex={-1} dir="auto">
           {overview
@@ -711,7 +716,7 @@ export default function Results({
           {overview ? (
             <>
               <p className="scan-summary">
-                Scan complete · Read-only{view.accessLabel && " · " + view.accessLabel}
+                {view.savedAt ? "At time of scan" : "Scan complete · Read-only"}{view.accessLabel && " · " + view.accessLabel}
                 {view.scanSummary &&
                   " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
               </p>

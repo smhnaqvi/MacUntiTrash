@@ -30,6 +30,8 @@ export interface FileTypesPosition {
   page: number;
 }
 export interface View {
+  savedAt?: number;
+  canSave?: boolean;
   paging?: { omitted?: string[]; page: number; count: number; total: number; leading: Row[]; positive: number; folders: boolean } | null;
   session: number;
   root: string;

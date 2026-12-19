@@ -8,6 +8,7 @@ let request = "",
   rejectScan: (reason: string) => void;
 mockIPC(
   async (cmd, args) => {
+    if (cmd === "scan_history") return { enabled: false };
     if (cmd === "startup_volume") return null;
     if (cmd === "run_scan") {
       mode = (args as { mode: string }).mode;

@@ -255,3 +255,22 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 .sources > button { flex: none; }
 .sources .sidebar-collapse { align-self: flex-start; }
 .sources .source-button:last-child { margin-top: auto; }
+
+.last-scan, .saved-bar, .last-actions, .history-settings label {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.last-scan, .saved-bar {
+  justify-content: space-between; padding: 10px 12px;
+  background: var(--panel); border-block: 1px solid var(--line);
+}
+.last-scan .row-copy { flex-basis: 240px; }
+.saved-bar { font-size: 12px; padding-block: 5px; }
+.history-settings { display: grid; gap: 6px; justify-items: start; }
+.history-settings legend { font-weight: 600; margin-bottom: 6px; }
+.history-settings input { accent-color: var(--accent); }
+@media (max-height: 480px) and (min-width: 560px) {
+  .workspace .start:has(.last-scan) { gap: 6px; }
+  .start:has(.last-scan) .choice { padding-block: 5px; }
+  .last-scan { padding-block: 6px; }
+  .last-scan .row-copy { gap: 0; }
+}

@@ -1,12 +1,12 @@
-// Read-only Scan Mac snapshots. SQLite's unnamed temporary database is private to
-// the connection and disappears when the last view of this scan is dropped.
+// Live scans use private temporary databases. Saved scans open a read-only copy.
+pub mod history;
 use super::*;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
-pub struct Catalog(Arc<Mutex<Connection>>);
+pub struct Catalog(Arc<Mutex<Connection>>, Option<u64>);
 
 #[derive(Serialize, Deserialize)]
 struct Row {
@@ -68,7 +68,7 @@ impl Builder {
         self.db
             .execute_batch("COMMIT; PRAGMA query_only=ON;")
             .ok()?;
-        Some(Catalog(Arc::new(Mutex::new(self.db))))
+        Some(Catalog(Arc::new(Mutex::new(self.db)), None))
     }
 
     fn store(&self, path: &Path, listing: Listing) -> Option<()> {
@@ -202,6 +202,7 @@ impl Builder {
 }
 
 impl Catalog {
+    pub fn is_saved(&self) -> bool { self.1.is_some() }
     pub fn load(
         &self,
         path: &Path,
@@ -211,8 +212,18 @@ impl Catalog {
         if cancel.load(Ordering::Relaxed) {
             return Err("Scan stopped.".into());
         }
-        access.check(path)?;
-        let mut view = View::new(Path::new("/"), path)?;
+        // Browsing a saved listing must never stat a protected directory.
+        let root = Path::new("/");
+        let mut view = if let Some(stamp) = self.1 {
+            let mut v = View::new(root, root)?;
+            v.folder = path.to_owned();
+            v.saved_at = Some(stamp);
+            v.volume_snapshot = Some(Value::Null);
+            v
+        } else {
+            access.check(path)?;
+            View::new(root, path)?
+        };
         let data: Option<Vec<u8>> = self
             .0
             .lock()
@@ -228,9 +239,15 @@ impl Catalog {
         if cancel.load(Ordering::Relaxed) {
             return Err("Scan stopped.".into());
         }
-        let mut listing: Listing =
-            bincode::deserialize(&data).map_err(|_| "Invalid index. Run Scan Mac again.")?;
-        if view.folder_id != listing.key {
+        use bincode::Options;
+        let mut listing: Listing = bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .with_limit(data.len() as u64)
+            .deserialize(&data)
+            .map_err(|_| "Invalid index. Run Scan Mac again.")?;
+        if self.1.is_some() {
+            view.folder_id = listing.key;
+        } else if view.folder_id != listing.key {
             return Err("Folder changed. Run Scan Mac again.".into());
         }
         for row in listing.rows {
@@ -261,7 +278,7 @@ impl Catalog {
         view.omitted = listing.omitted;
         view.access = access;
         view.catalog = Some(self.clone());
-        view.note = "Read-only snapshot from Scan Mac. Scan again to check for changes.".into();
+        if self.1.is_none() { view.note = "Read-only snapshot from Scan Mac. Scan again to check for changes.".into(); }
         Ok(Some(view))
     }
 }

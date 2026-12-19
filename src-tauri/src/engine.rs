@@ -3,7 +3,7 @@ pub use access::Access;
 mod pages;
 pub use pages::PageRequest;
 mod catalog;
-pub use catalog::Catalog;
+pub use catalog::{Catalog, history::History};
 mod file_types;
 use file_types::{Category, FileIndex};
 use serde_json::{json, Value};
@@ -375,6 +375,7 @@ pub struct View {
     pub access: Access,
     unavailable_roots: Vec<PathBuf>,
     pub startup_scan: Option<Value>,
+    pub saved_at: Option<u64>,
     file_types: Option<Vec<Category>>,
 }
 fn protected(path: &Path) -> bool {
@@ -483,6 +484,7 @@ impl View {
             access: Access::Full,
             unavailable_roots: Vec::new(),
             startup_scan: None,
+            saved_at: None,
             file_types: None,
         })
     }
@@ -714,6 +716,12 @@ impl View {
         Self::browse_scoped(&self.root, path, cancel, report, self.access.clone())
     }
     pub fn check_destination(&self, path: &Path) -> Result<(), String> {
+        if self.saved_at.is_some() {
+            if self.folder.starts_with(path) || self.entries.get(path).is_some_and(|e| e.kind == Kind::Folder) {
+                return Ok(());
+            }
+            return Err("Choose a saved folder.".into());
+        }
         self.access.check(path)?;
         if self.app_id.is_some()
             || key(&local(&self.root)?) != self.root_id
@@ -737,7 +745,7 @@ impl View {
         Ok(())
     }
     pub fn current_folder_identity(&self) -> bool {
-        local(&self.folder).is_ok_and(|m| key(&m) == self.folder_id)
+        self.saved_at.is_some() || local(&self.folder).is_ok_and(|m| key(&m) == self.folder_id)
     }
     pub fn park(&mut self) {
         self.retained.clear();
@@ -774,9 +782,13 @@ impl View {
             && self
                 .entries
                 .get(item)
-                .is_some_and(|entry| local(item).is_ok_and(|m| key(&m) == entry.identity))
+                .is_some_and(|entry| self.saved_at.is_some() || local(item).is_ok_and(|m| key(&m) == entry.identity))
     }
     pub fn check_type_destination(&self, folder: &Path, item: &Path) -> Result<(), String> {
+        if self.saved_at.is_some() {
+            return (item.parent() == Some(folder) && folder.starts_with(&self.folder)
+                && self.known_type_item(item)).then_some(()).ok_or("Choose a saved item.".into());
+        }
         self.access.check(folder)?;
         if self.app_id.is_some()
             || !self.current_folder_identity()
@@ -909,8 +921,15 @@ impl View {
         self.file_types.as_ref().is_some_and(|categories| {
             categories
                 .iter()
-                .any(|category| category.contains_current(path))
+                .any(|category| if self.saved_at.is_some() { category.contains(path) } else { category.contains_current(path) })
         })
+    }
+    pub fn saved_item_matches(&self, path: &Path) -> bool {
+        if path == self.folder { return self.current_location(path); }
+        if let Some(entry) = self.entries.get(path) {
+            return local(path).is_ok_and(|m| key(&m) == entry.identity);
+        }
+        self.file_types.iter().flatten().any(|group| group.contains_current(path))
     }
     pub fn keep_picks(&mut self, old: &Self, paths: &[PathBuf]) -> Result<(), String> {
         if self.root != old.root

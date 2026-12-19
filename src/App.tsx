@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Results from "./Results";
+import { scanHistory } from "./ScanHistory";
+import type { HistoryStatus } from "./ScanHistory";
+import type { Access } from "./ScanAccess";
 import ScanAccess, { readAccess } from "./ScanAccess";
 import ScanProgress from "./ScanProgress";
 import type { ProgressEvent } from "./ScanProgress";
@@ -14,7 +17,7 @@ import { ROWS_PER_PAGE, size } from "./model";
 import type { FileTypesPosition, Receipt, Row, View, VolumeStats } from "./model";
 import { enter, useMotion } from "./motion";
 
-type Mode = "app" | "mac" | "folder" | "library" | "refresh" | "retry";
+type Mode = "restore" | "app" | "mac" | "folder" | "library" | "refresh" | "retry";
 interface Position {
   page: number;
   inspected: string | null;
@@ -153,6 +156,15 @@ export default function App() {
   const reloadButton = useRef<HTMLButtonElement>(null);
   const [access, setAccess] = useState(readAccess);
   const scannedAccess = useRef(access);
+  const [savedScan, setSavedScan] = useState<HistoryStatus | null>(null);
+  const [askRemember, setAskRemember] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void Promise.resolve().then(() => current ? scanHistory(readAccess()) : null).then(status => {
+      if (current && status) setSavedScan(status);
+    }).catch(() => { /* Keep scanning available if private storage is unavailable. */ });
+    return () => { current = false; };
+  }, []);
   const [settings, setSettings] = useState<"first" | "edit" | null>(null);
   const [sidebar, setSidebar] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -520,6 +532,7 @@ export default function App() {
   // Do not let refresh or cached navigation reuse a previous, broader policy.
   useLayoutEffect(() => {
     if (busy || view?.root !== "/" || scannedAccess.current === access) return;
+    setAskRemember(false);
     cancelFolder();
     setView(null);
     setHome(true);
@@ -532,10 +545,39 @@ export default function App() {
     previous.current = null;
   }, [access, busy, view]);
 
+  async function updateHistory(scope: Access, enabled: boolean | undefined, clear: boolean) {
+    const status = await scanHistory(scope, enabled, clear);
+    setSavedScan(status);
+    if ((clear || enabled === false) && view?.savedAt) {
+      cancelFolder();
+      setView(null);
+      setHome(true);
+      setTypes(null);
+      setTypeOrigins([]);
+      setBackTrail([]);
+      history.current.clear();
+      previous.current = null;
+    }
+  }
+
+  async function saveResult(session: number) {
+    setPhase("Saving scan");
+    setSavedScan(await invoke<HistoryStatus>("save_scan", {session}));
+  }
+
+  function remember(enabled: boolean) {
+    if (!view || !access) return;
+    setAskRemember(false);
+    void act("Updating scan history", async () => {
+      await updateHistory(access, enabled, false);
+      if (enabled) await saveResult(view.session);
+    });
+  }
+
   function scan(mode: Mode, path?: string, trigger?: HTMLButtonElement, preference = access) {
     if (inFlight.current) return;
-    const policy = mode === "mac" ? preference : null;
-    if (mode === "mac" && !policy) {
+    const policy = mode === "mac" || mode === "restore" ? preference : null;
+    if ((mode === "mac" || mode === "restore") && !policy) {
       setSettings("first");
       return;
     }
@@ -557,21 +599,22 @@ export default function App() {
                 : "folder",
     );
     void act(
-      mode === "mac" || mode === "refresh" || mode === "retry"
+      mode === "restore" ? "Opening saved scan" : mode === "mac" || mode === "refresh" || mode === "retry"
         ? "Preparing scan"
         : "Choosing",
       async () => {
         request.current = String(++serial.current);
-        const next = await invoke<View | null>("run_scan", {
-          mode,
-          access: policy?.mode,
-          folders: policy?.folders,
-          path: path ?? null,
-          request: request.current,
-          session: view?.session ?? 0,
-          preserve:
-            mode === "retry" ? [...picked].filter((p) => p !== path) : null,
-        });
+        const next = mode === "restore"
+          ? await invoke<View>("restore_scan", { access: policy?.mode, folders: policy?.folders })
+          : await invoke<View | null>("run_scan", {
+              mode,
+              access: policy?.mode,
+              folders: policy?.folders,
+              path: path ?? null,
+              request: request.current,
+              session: view?.session ?? 0,
+              preserve: mode === "retry" ? [...picked].filter((p) => p !== path) : null,
+            });
         if (!next) {
           pickerFocus.current = trigger?.isConnected
             ? trigger
@@ -579,7 +622,7 @@ export default function App() {
               shell.current?.querySelector<HTMLButtonElement>(".sidebar-toggle") ?? null;
           return;
         }
-        if (mode === "mac") scannedAccess.current = policy;
+        if (mode === "mac" || mode === "restore") scannedAccess.current = policy;
         if (stayOnStart.current) previous.current = null;
         setHome(stayOnStart.current);
         setShowReceipt(false);
@@ -632,6 +675,14 @@ export default function App() {
         setPage(saved?.page ?? 0);
         setInspected(saved?.inspected ?? null);
         setView(next);
+        if (next.canSave && JSON.stringify(readAccess()) === JSON.stringify(scannedAccess.current)) {
+          const status = await scanHistory(scannedAccess.current);
+          setSavedScan(status);
+          if (status.enabled === null) setAskRemember(true);
+          else if (status.enabled) await saveResult(next.session);
+        } else if (next.scanSummary && !next.savedAt && savedScan?.enabled && !next.canSave) {
+          setMessage("The scan index is unavailable. The last saved scan was kept.");
+        }
       },
     );
   }
@@ -857,6 +908,9 @@ export default function App() {
             ) : !view || home || scanHidden ? (
               <Start
                 access={access}
+                history={savedScan}
+                onRestore={() => scan("restore")}
+                onScan={() => scan("mac")}
                 scanningMac={scanHidden}
                 busy={scanHidden ? stopping : busy || bytes === null}
                 onChoose={choose}
@@ -939,7 +993,7 @@ export default function App() {
                   onTypes={changeTypes}
                   onTypeParent={openTypeParent}
                   onBackToTypes={typeOrigin ? backToTypes : undefined}
-                  onRefresh={() => scan("refresh")}
+                  onRefresh={() => scan(view.savedAt ? "mac" : "refresh")}
                   onLibrary={(trigger) => scan("library", undefined, trigger)}
                   onReveal={(path) =>
                     void act("Opening Finder", () =>
@@ -1036,11 +1090,21 @@ export default function App() {
           )}
         </div>
       </div>
+      {askRemember && !settings && !sidebar && !busy && view?.canSave && (
+        <Sheet title="Remember your last scan?" closeLabel="Don’t Save" onClose={() => remember(false)}
+          action={<button className="primary" onClick={() => remember(true)}>Remember Scan</button>}>
+          <p>Browse your last Scan Mac results after reopening SpaceGlance. File names, paths and sizes stay on this Mac.</p>
+          <small>Each new Mac scan replaces the last one. Change this in Settings.</small>
+        </Sheet>
+      )}
       {settings && (
-        <ScanAccess unavailable={view?.unavailableRoots ?? []} first={settings === "first"} onClose={() => setSettings(null)}
+        <ScanAccess history={savedScan} updateHistory={updateHistory} unavailable={view?.unavailableRoots ?? []} first={settings === "first"} onClose={() => setSettings(null)}
           onSave={(next) => {
             setSettings(null);
-            if (JSON.stringify(next) !== JSON.stringify(access)) setAccess(next);
+            if (JSON.stringify(next) !== JSON.stringify(access)) {
+              setAskRemember(false);
+              setAccess(next);
+            }
             if (settings === "first") scan("mac", undefined, undefined, next);
           }} />
       )}

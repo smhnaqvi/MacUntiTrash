@@ -19,6 +19,7 @@ function listing(request:Query) {
 let scans = 0;
 mockIPC(async (cmd, payload) => {
   const { page, session } = payload as { page: Query; session:number };
+  if (cmd === "scan_history") return { enabled: false };
   if (cmd === "startup_volume") return null;
   if (cmd === "run_scan") {
     scans++;

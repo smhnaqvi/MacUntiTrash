@@ -152,6 +152,7 @@ mockIPC(
     const args = payload as Args;
     calls.push({ cmd, args });
     switch (cmd) {
+      case "scan_history": return { enabled: false };
       case "startup_volume":
         return { total: 102400, used: 51200, available: 40960 };
       case "run_scan":

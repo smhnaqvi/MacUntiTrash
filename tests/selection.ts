@@ -21,6 +21,7 @@ let outstanding = 0;
 const unexpected: string[] = [];
 mockIPC(async (cmd, payload) => {
   const args = payload as { mode: string; session: number; paths: string[] };
+  if (cmd === "scan_history") return { enabled: false };
   if (cmd === "startup_volume") return null;
   if (cmd === "run_scan" && args.mode === "folder") return view;
   if (cmd === "run_scan" && args.mode === "app")

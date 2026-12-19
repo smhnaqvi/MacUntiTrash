@@ -1,5 +1,8 @@
 import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { scanDate } from "./ScanHistory";
+import type { HistoryStatus } from "./ScanHistory";
+import { size } from "./model";
 import Sheet from "./Sheet";
 
 export type Access = { mode: "limited" | "custom" | "full"; folders: string[] };
@@ -23,7 +26,9 @@ const modes = [
   ["full", "Full Disk Access", "Include personal folders that macOS lets SpaceGlance read."],
 ] as const;
 
-export default function ScanAccess({ first, onClose, onSave, unavailable }: {
+export default function ScanAccess({ first, onClose, onSave, unavailable, history, updateHistory }: {
+  history: HistoryStatus | null;
+  updateHistory: (access: Access, enabled: boolean | undefined, clear: boolean) => Promise<void>;
   unavailable: string[];
   first: boolean;
   onClose: () => void;
@@ -34,6 +39,9 @@ export default function ScanAccess({ first, onClose, onSave, unavailable }: {
   const [mode, setMode] = useState<Access["mode"]>(saved?.mode ?? "limited");
   const [folders, setFolders] = useState(saved?.folders ?? []);
   const [retry, setRetry] = useState(unavailable);
+  const [remember, setRemember] = useState<boolean>();
+  const [remove, setRemove] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState("");
 
@@ -52,13 +60,30 @@ export default function ScanAccess({ first, onClose, onSave, unavailable }: {
     } catch (reason) { setError(String(reason)); }
     finally { setWaiting(false); }
   }
-  function save() {
-    const access = { mode, folders: mode === "custom" ? folders : [] };
+  const access = { mode, folders: mode === "custom" ? folders : [] };
+  const changed = JSON.stringify(access) !== JSON.stringify(saved);
+  const clear = Boolean(history?.last || history?.invalid) && (remove || remember === false || changed);
+  async function save() {
+    if (clear && !confirmClear) { setConfirmClear(true); return; }
+    if (clear || remember !== undefined || (changed && history?.enabled)) {
+      setWaiting(true);
+      try { await updateHistory(access, remember, clear || changed); }
+      catch (reason) { setError(String(reason)); setWaiting(false); return; }
+      setWaiting(false);
+    }
     try { localStorage.setItem(key, JSON.stringify(access)); }
     catch { setError("Could not save your choice on this Mac. Try again."); return; }
     onSave(access);
   }
 
+  if (confirmClear && clear) return (
+    <Sheet key="confirm" title="Delete saved scan?" closeLabel="Cancel"
+      onClose={() => { if (!waiting) setConfirmClear(false); }}
+      action={<button className="danger" disabled={waiting} onClick={save}>Delete and Save</button>}>
+      <p>Saving these settings removes the saved list of files and sizes. Your original files stay in place.</p>
+      {error && <p role="alert" className="warning">{error}</p>}
+    </Sheet>
+  );
   return (
     <Sheet className="access-sheet" title={first ? "What should Scan Mac include?" : "Settings · Scan Mac"}
       closeLabel="Cancel" onClose={() => { if (!waiting) onClose(); }}
@@ -96,8 +121,21 @@ export default function ScanAccess({ first, onClose, onSave, unavailable }: {
         <button className="configure-access" disabled={waiting} onClick={configure}>Open System Settings…</button>
         <p>Enable this copy of SpaceGlance under Privacy &amp; Security → Full Disk Access, then reopen the app. Otherwise macOS may ask for access or skip files.</p>
       </>}
+      {!first && <fieldset disabled={waiting} className="history-settings">
+        <legend>Scan History</legend>
+        {history ? <>
+          <label><input type="checkbox" checked={remember ?? history.enabled ?? false}
+            onChange={e => setRemember(e.target.checked)} /> Remember last Mac scan</label>
+          <small>Keep names, paths and sizes on this Mac for read-only browsing.</small>
+          {history.last && <small>{scanDate(history.last.stamp)} · {size(history.last.storage)} on disk</small>}
+          {history.invalid && <small className="warning">Saved scan unavailable.</small>}
+          {(history.last || history.invalid) && <button type="button" onClick={() => setRemove(!remove)}>
+            {remove ? "Undo Deletion" : "Delete Saved Scan…"}</button>}
+          {clear && <small className="warning">Saving will delete the previous scan.</small>}
+        </> : <small>Scan history unavailable.</small>}
+      </fieldset>}
       {error && <p role="alert" className="warning">{error}</p>}
-      <small className="scope-note">Saving changes the scan scope only. macOS controls permissions.{" "}
+      <small className="scope-note">macOS controls permissions.{" "}
         {first ? "Edit this later in Settings." : "Changing scope clears Mac results after any running scan finishes."}
       </small>
     </Sheet>

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { LastScan } from "./ScanHistory";
+import type { HistoryStatus } from "./ScanHistory";
 import Icon from "./Icon";
 import { StartupVolume } from "./StorageBars";
 import type { Access } from "./ScanAccess";
@@ -24,9 +26,13 @@ export default function Start({
   onChoose,
   resume,
   onResume,
+  history, onRestore, onScan,
   scanningMac,
   access,
 }: {
+  history: HistoryStatus | null;
+  onRestore: () => void;
+  onScan: () => void;
   busy: boolean;
   onChoose: (source: Source, trigger: HTMLButtonElement) => void;
   resume?: string;
@@ -56,6 +62,8 @@ export default function Start({
         {resume && <button disabled={busy} onClick={onResume}>Return to {resume}</button>}
       </header>
       <StartupVolume volume={volume} />
+      {!scanningMac && (history?.last || history?.invalid) &&
+        <LastScan status={history} busy={busy} onRestore={onRestore} onScan={onScan} />}
       <div className="choices">
         {choices.map(({ id, name, icon, summary }) => (
           <button key={id} className="choice" data-scanning={id === "mac" && scanningMac ? true : undefined} disabled={busy}
