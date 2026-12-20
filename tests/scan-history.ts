@@ -9,7 +9,7 @@ const status: HistoryStatus = { enabled: null };
 let scans = 0, saves = 0, session = 0;
 const last = {stamp: Date.now() - 7200000, allocated: 415644000000, examined: 6021203, skipped: 146135, storage: 192937984};
 mockIPC(async (cmd, args) => {
-  if (cmd === "startup_volume") return {total: 495000000000, used: 480000000000, available: 15000000000};
+  if (cmd === "startup_volume") return {name: "Fixture HD", total: 495000000000, used: 480000000000, available: 15000000000};
   if (cmd === "scan_history") {
     const {enabled, clear} = args as {enabled?: boolean; clear: boolean};
     if (typeof enabled === "boolean") status.enabled = enabled;
@@ -47,13 +47,21 @@ async function click(s: string) {
 async function run() {
   localStorage.setItem(key, JSON.stringify({mode:"limited",folders:[]}));
   await import("../src/main");
+  await wait(() => find("#scan-title")?.textContent === "Fixture HD", "Missing startup name");
+  if (find(".home-sphere strong")?.textContent !== "3% available" || find(".home-glass button") || scans)
+    throw Error("Unexpected capacity or restore action before saving");
+  await click(".home-settings");
+  await wait(() => find("dialog"), "Home Settings unavailable");
+  await click("dialog .actions button");
+  await wait(() => !find("dialog"), "Settings did not close");
   await click('.choice[aria-label="Scan Mac"]');
   await wait(() => find("dialog"), "Missing consent");
   if (saves || document.activeElement?.textContent !== "Don’t Save") throw Error("Unsafe default");
   await click("dialog .primary");
   await wait(() => saves === 1, "Not saved");
   await click('[data-source="start"]');
-  await click(".last-scan .primary");
+  await wait(() => find(".last-scan .primary"), "Saved scan link missing");
+  await click(".home-glass button");
   await wait(() => find(".saved-bar"), "Missing history banner");
   if (scans !== 1 || find(".selection-bar")) throw Error("Restore scanned or enabled Trash");
   await click(".saved-bar button");

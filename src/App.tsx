@@ -228,7 +228,8 @@ export default function App() {
     const toolbar = root.querySelector(".toolbar");
     if (toolbar) enter(toolbar, { y: -4 });
   });
-  const startVisible = scanHidden || (!scanning && (home || !view));
+  const canceled = message === "Scan stopped." && (!view || home);
+  const startVisible = !canceled && (scanHidden || (!scanning && (home || !view)));
   useMotion(main, [startVisible, showReceipt], (root) => {
     const panel = root.querySelector(".start, .receipt");
     if (panel) enter(panel);
@@ -844,8 +845,11 @@ export default function App() {
   const showingResults = view && !home && !scanning && !showReceipt;
   return (
     <>
-      <div ref={shell} className={`shell${isTauri() ? " native" : ""}${collapsed ? " collapsed" : ""}`}>
+      <div ref={shell} className={`shell${startVisible ? " home-shell" : ""}${isTauri() ? " native" : ""}${collapsed ? " collapsed" : ""}`}>
         <header className="toolbar">
+          {startVisible && <button className="home-settings" onClick={() => setSettings("edit")}>
+            Settings <img src={new URL("./icons/home-settings.svg", import.meta.url).href} alt="" />
+          </button>}
           <button
             className="sidebar-toggle"
             onClick={() => setSidebar(true)}
@@ -891,7 +895,7 @@ export default function App() {
                 onStop={stop}
               />
             )}
-            {scanning && !scanHidden ? null : message === "Scan stopped." && (!view || home) ? (
+            {scanning && !scanHidden ? null : canceled ? (
               <section className="scan-screen">
                 <h1>Scan canceled</h1>
                 <p>No new results. Nothing was moved.</p>

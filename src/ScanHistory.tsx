@@ -38,16 +38,15 @@ export function LastScan({ status, busy, onRestore, onScan }: {
   );
   return <section className="last-scan" aria-label="Last Mac Scan">
     <div className="row-copy">
-      <strong>Last Mac Scan</strong>
       {last ? <>
-        <small>{scanDate(last.stamp)} · {ago}</small>
-        <span>{size(last.allocated)} measured · {last.examined.toLocaleString("en-US")} entries</span>
+        <span title={ago}>Last saved scan　·　{scanDate(last.stamp)}</span>
+        <span className="sr-only">{size(last.allocated)} measured · {last.examined.toLocaleString("en-US")} entries</span>
         {last.skipped > 0 && <small className="warning">Partial scan · {last.skipped.toLocaleString("en-US")} skipped</small>}
       </> : <small className="warning">Saved scan unavailable. Scan again to update it.</small>}
     </div>
     <div className="last-actions">
-      {last && <button className="primary" disabled={busy} onClick={onRestore}>View Last Scan</button>}
-      <button disabled={busy} onClick={onScan}>Scan Again</button>
+      {last && <button className="primary" disabled={busy} onClick={onRestore}>View Last Scan <span aria-hidden="true">›</span></button>}
+      {!last && <button disabled={busy} onClick={onScan}>Scan Again</button>}
     </div>
   </section>;
 }

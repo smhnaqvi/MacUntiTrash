@@ -91,7 +91,15 @@ fn volume_snapshot(folder: &Path) -> Value {
 
 #[tauri::command]
 fn startup_volume() -> Value {
-    volume_snapshot(Path::new("/"))
+    let mut snapshot = volume_snapshot(Path::new("/"));
+    let mut name = [0u8; 1024];
+    // SAFETY: the helper writes a NUL-terminated name within the supplied buffer.
+    if snapshot.is_object() && unsafe { sg_startup_name(name.as_mut_ptr().cast(), name.len()) } {
+        if let Ok(value) = std::ffi::CStr::from_bytes_until_nul(&name) {
+            snapshot["name"] = json!(value.to_string_lossy());
+        }
+    }
+    snapshot
 }
 
 fn output_with_volume(view: &mut View, session: u64) -> Value {
@@ -595,6 +603,7 @@ async fn trash_paths(app: AppHandle, session: u64, paths: Vec<PathBuf>) -> Resul
 
 extern "C" {
     fn sg_show_about();
+    fn sg_startup_name(out: *mut libc::c_char, capacity: usize) -> bool;
     fn sg_app_icon(path: *const libc::c_char, out: *mut libc::c_char, capacity: usize) -> bool;
 }
 
