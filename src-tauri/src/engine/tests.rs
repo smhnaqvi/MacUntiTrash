@@ -975,3 +975,122 @@ fn explicit_missing_child_scan_invalidates_changed_parent_and_refresh_recovers_e
     assert!(!nav.refresh(&fresh, &failed));
     assert!(nav.catalog(&failed, &inner).unwrap().load(&inner, access, &ACTIVE).unwrap().is_some());
 }
+
+#[test]
+fn last_scan_reopens_without_touching_missing_folders() {
+    let f = Fixture::new();
+    let dir = f.0.join("history");
+    let top = f.0.join("Users");
+    let sub = top.join("Test");
+    fs::create_dir_all(&sub).unwrap();
+    let item = sub.join("sample.txt");
+    fs::write(&item, vec![0; 8192]).unwrap();
+    let access = Access::custom(vec![top.clone()]).unwrap();
+    let root = Path::new("/");
+    let mut scan = View::browse_scoped(root, root, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+    scan.startup_scan = Some(json!({"completedAt":1000,"examined":3,"allocated":8192,"seconds":1}));
+    scan.volume_snapshot = Some(json!({"total":12345}));
+    {
+        let history = History::open(dir.clone()).unwrap();
+        assert!(history.save(&scan).is_err());
+        history.configure(Some(true), false).unwrap();
+        history.save(&scan).unwrap();
+        assert!(History::open(dir.clone()).is_err());
+        assert_eq!(
+            fs::metadata(dir.join("last.sqlite")).unwrap().mode() & 0o777,
+            0o600
+        );
+        scan.catalog = None;
+        assert!(history.save(&scan).is_err());
+    }
+    drop(scan);
+    fs::rename(&top, f.0.join("Moved")).unwrap();
+    let history = History::open(dir.clone()).unwrap();
+    assert_eq!(history.status(Some(&access))["last"]["examined"], 3);
+    assert!(history.restore(Access::Full).is_err());
+    assert!(history.restore(Access::Limited).is_err());
+    let mut view = history.restore(access.clone()).unwrap();
+    assert_eq!(view.volume_snapshot.as_ref().unwrap()["total"], 12345);
+    assert!(view.saved_at.is_some());
+    assert!(view.known_type_item(&item));
+    assert!(!view.saved_item_matches(&item));
+    view.check_destination(&top).unwrap();
+    let mut nav = crate::navigation::Navigation::default();
+    for (id, path) in [(1, &top), (2, &sub)] {
+        assert!(matches!(
+            nav.begin(&view, path, id, false, None).unwrap(),
+            Preparation::Load(_)
+        ));
+        let next = nav
+            .catalog(&view, path)
+            .unwrap()
+            .load(path, access.clone(), &ACTIVE)
+            .unwrap()
+            .unwrap();
+        nav.finish_load(id, next).unwrap();
+        nav.activate(&mut view, path, id, &[], None).unwrap();
+    }
+    let child = view;
+    assert!(child.saved_at.is_some());
+    assert!(child.known(&item));
+    assert!(child.selection(&[item.clone()]).is_err());
+    assert!(!child.saved_item_matches(&item));
+    drop(child);
+    drop(nav);
+    fs::write(dir.join("last.sqlite"), b"corrupt").unwrap();
+    assert!(history.restore(access.clone()).is_err());
+    assert_eq!(history.status(Some(&access))["invalid"], true);
+    history.configure(Some(false), false).unwrap();
+    assert!(!dir.join("last.sqlite").exists());
+    assert_eq!(history.status(Some(&access))["enabled"], false);
+}
+
+#[test]
+fn history_replaces_only_completed_results_and_respects_scope() {
+    let f = Fixture::new();
+    let top = f.0.join("sample");
+    fs::create_dir(&top).unwrap();
+    let dir = f.0.join("history");
+    let store = History::open(dir.clone()).unwrap();
+    let access = Access::custom(vec![top.clone()]).unwrap();
+    let root = Path::new("/");
+    let mut scan = View::browse_scoped(root, root, &ACTIVE, &mut |_| {}, access.clone()).unwrap();
+    store.configure(Some(true), false).unwrap();
+    for (i, scope) in [Access::Limited, Access::Full, access]
+        .into_iter()
+        .enumerate()
+    {
+        // Reuse only the synthetic index, never enumerate the host system for these policies.
+        scan.access = scope.clone();
+        scan.startup_scan =
+            Some(json!({"completedAt":1000+i,"examined":i,"seconds":1,"allocated":0}));
+        store.save(&scan).unwrap();
+        assert_eq!(
+            store.restore(scope.clone()).unwrap().saved_at,
+            Some(1000 + i as u64)
+        );
+        assert_eq!(store.status(Some(&scope))["last"]["examined"], i);
+        assert!(store
+            .restore(Access::Custom(vec![f.0.join("other")]))
+            .is_err());
+        let temp = dir.join("writing.sqlite");
+        fs::write(&temp, b"interrupted").unwrap();
+        assert!(store.save(&scan).is_err());
+        assert_eq!(
+            store.restore(scope).unwrap().saved_at,
+            Some(1000 + i as u64)
+        );
+        fs::remove_file(temp).unwrap();
+    }
+    let db = rusqlite::Connection::open(dir.join("last.sqlite")).unwrap();
+    db.execute(
+        "UPDATE snapshot SET info=replace(info,'\"version\":1','\"version\":9')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    assert!(store.restore(scan.access.clone()).is_err());
+    store.configure(None, true).unwrap();
+    assert_eq!(store.status(Some(&scan.access)), json!({"enabled":true}));
+    assert!(top.exists());
+}

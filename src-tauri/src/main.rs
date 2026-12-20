@@ -1,4 +1,5 @@
 mod engine;
+mod history;
 mod navigation;
 use engine::{Access, View, Visit};
 use navigation::{Navigation, Preparation};
@@ -90,7 +91,15 @@ fn volume_snapshot(folder: &Path) -> Value {
 
 #[tauri::command]
 fn startup_volume() -> Value {
-    volume_snapshot(Path::new("/"))
+    let mut snapshot = volume_snapshot(Path::new("/"));
+    let mut name = [0u8; 1024];
+    // SAFETY: the helper writes a NUL-terminated name within the supplied buffer.
+    if snapshot.is_object() && unsafe { sg_startup_name(name.as_mut_ptr().cast(), name.len()) } {
+        if let Ok(value) = std::ffi::CStr::from_bytes_until_nul(&name) {
+            snapshot["name"] = json!(value.to_string_lossy());
+        }
+    }
+    snapshot
 }
 
 fn output_with_volume(view: &mut View, session: u64) -> Value {
@@ -109,6 +118,11 @@ fn output_with_page(view: &mut View, session:u64, page:&engine::PageRequest) -> 
                 }
             }
         }
+    }
+    if let Some(stamp) = view.saved_at {
+        output["savedAt"] = json!(stamp);
+    } else if view.startup_scan.is_some() && view.catalog.is_some() {
+        output["canSave"] = json!(true);
     }
     if let Some(summary) = &view.startup_scan {
         output["scanSummary"] = summary.clone();
@@ -313,6 +327,7 @@ async fn run_scan(
                 }
                 ("refresh", None) => {
                     let old = checked(&mut slot, session)?;
+                    if old.saved_at.is_some() { return Err("Run Scan Mac again to update saved results.".into()); }
                     if old.app_id.is_some() {
                         View::application(&old.root, old.library.as_deref(), &cancel)?
                     } else {
@@ -338,6 +353,8 @@ async fn run_scan(
             }
             if startup_scan {
                 view.startup_scan = Some(json!({
+                    "completedAt": std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
                     "examined": activity.examined, "seconds": started.elapsed().as_secs(),
                     "allocated": activity.allocated, "locations": activity.locations,
                 }));
@@ -397,6 +414,8 @@ async fn prepare_folder(
         let (root, access, catalog, cancel) = {
             let mut slot = state.view.lock().unwrap();
             let current = checked(&mut slot, session)?;
+            let saved = current.saved_at.is_some();
+            if saved && reload { return Err("Run Scan Mac again to update saved results.".into()); }
             let mut navigation = state.navigation.lock().unwrap();
             let cancel = match navigation.begin(
                 current, &path, request, reload, type_item.as_deref(),
@@ -405,6 +424,7 @@ async fn prepare_folder(
                     navigation_trace("cache_hit", request, 0, 0, 0);
                     return Ok("ready");
                 }
+                Preparation::ReloadRequired if saved => return Err("Folder unavailable in saved scan. Run Scan Mac again.".into()),
                 Preparation::ReloadRequired => {
                     navigation_trace("reload_required", request, 0, 0, 0);
                     return Ok("reloadRequired");
@@ -412,6 +432,7 @@ async fn prepare_folder(
                 Preparation::Load(cancel) => cancel,
             };
             let catalog = if reload { None } else { navigation.catalog(current, &path) };
+            if saved && catalog.is_none() { return Err("Saved scan unavailable. Run Scan Mac again.".into()); }
             (current.root.clone(), current.access.clone(), catalog, cancel)
         };
         if let Some(index) = catalog {
@@ -423,6 +444,7 @@ async fn prepare_folder(
                 return Ok("ready");
             }
             state.navigation.lock().unwrap().cancel_request(request);
+            if index.is_saved() { return Err("Folder missing from saved scan. Run Scan Mac again.".into()); }
             navigation_trace("reload_required", request, 0, 0, 0);
             return Ok("reloadRequired");
         }
@@ -525,6 +547,9 @@ async fn reveal_in_finder(
     {
         let mut slot = state.view.lock().map_err(|e| e.to_string())?;
         let view = checked(&mut slot, session)?;
+        if view.saved_at.is_some() && !view.saved_item_matches(&path) {
+            return Err("Item moved, changed or unavailable. Run Scan Mac again.".into());
+        }
         let visible = if path == view.folder {
             view.current_location(&path)
         } else {
@@ -562,6 +587,7 @@ async fn trash_paths(app: AppHandle, session: u64, paths: Vec<PathBuf>) -> Resul
         let state = app.state::<State>();
         let mut slot = state.lock()?;
         let view = checked(&mut slot, session)?;
+        if view.saved_at.is_some() { return Err("Saved scans are read-only.".into()); }
         state.navigation.lock().unwrap().invalidate();
         let mut context = trash::TrashContext::new();
         context.set_delete_method(DeleteMethod::NsFileManager);
@@ -577,6 +603,7 @@ async fn trash_paths(app: AppHandle, session: u64, paths: Vec<PathBuf>) -> Resul
 
 extern "C" {
     fn sg_show_about();
+    fn sg_startup_name(out: *mut libc::c_char, capacity: usize) -> bool;
     fn sg_app_icon(path: *const libc::c_char, out: *mut libc::c_char, capacity: usize) -> bool;
 }
 
@@ -615,6 +642,9 @@ fn main() {
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![
             startup_volume,
+            history::scan_history,
+            history::save_scan,
+            history::restore_scan,
             open_disk_access,
             choose_scan_folders,
             run_scan,

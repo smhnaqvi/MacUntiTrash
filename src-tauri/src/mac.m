@@ -1,5 +1,14 @@
 #import <AppKit/AppKit.h>
 
+bool sg_startup_name(char *out, size_t capacity) {
+    @autoreleasepool {
+        NSURL *root = [NSURL fileURLWithPath:@"/" isDirectory:YES];
+        NSString *name = nil;
+        return [root getResourceValue:&name forKey:NSURLVolumeLocalizedNameKey error:nil]
+            && name.length && [name getCString:out maxLength:capacity encoding:NSUTF8StringEncoding];
+    }
+}
+
 // Return -1 on lookup failure so callers can fail closed.
 int sg_package(const char *path) {
     @autoreleasepool {
@@ -50,5 +59,14 @@ bool sg_app_icon(const char *path, char *out, size_t capacity) {
         CGContextDrawImage(context.CGContext, rect, image);
         NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         return [[png base64EncodedStringWithOptions:0] getCString:out maxLength:capacity encoding:NSASCIIStringEncoding];
+    }
+}
+
+int sg_data_uuid(char *buffer, size_t capacity) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:@"/System/Volumes/Data"];
+        NSString *uuid = nil;
+        return [url getResourceValue:&uuid forKey:NSURLVolumeUUIDStringKey error:nil]
+            && [uuid getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
     }
 }

@@ -7,6 +7,7 @@ const requests: { access: string; folders: string[] }[] = [];
 let opened = 0;
 let picks = 0;
 mockIPC(async (cmd, payload) => {
+  if (cmd === "scan_history") return { enabled: false };
   if (cmd === "startup_volume") return null;
   if (cmd === "choose_scan_folders") return ++picks === 1 ? null : picks === 2 ? ["/Fixture/One", "/Fixture/Two"] : ["/Fixture/Two"];
   if (cmd === "open_disk_access") { opened++; return; }

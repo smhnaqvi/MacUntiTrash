@@ -9,6 +9,7 @@ import {
 import type { FileTypeCategory, FileTypesPosition, Row, View, VolumeStats } from "./model";
 import { enterRows, useMotion } from "./motion";
 import Icon from "./Icon";
+import { scanDate } from "./ScanHistory";
 import Sheet from "./Sheet";
 import { StartupVolume } from "./StorageBars";
 import { FolderFacts, FolderHeading } from "./FolderDetails";
@@ -593,6 +594,10 @@ export default function Results({
         (view.app ? "app-results" : overview ? "overview" : "folder-results")
       }
     >
+      {view.savedAt && <div className="saved-bar">
+        <span><strong>Saved scan</strong> · {scanDate(view.savedAt)} · Read-only</span>
+        <button disabled={busy} onClick={onRefresh}>Scan Again</button>
+      </div>}
       <header className="results-heading">
         <h1 id="result-heading" tabIndex={-1} dir="auto">
           {overview
@@ -711,7 +716,7 @@ export default function Results({
           {overview ? (
             <>
               <p className="scan-summary">
-                Scan complete · Read-only{view.accessLabel && " · " + view.accessLabel}
+                {view.savedAt ? "At time of scan" : "Scan complete · Read-only"}{view.accessLabel && " · " + view.accessLabel}
                 {view.scanSummary &&
                   " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
               </p>
@@ -808,19 +813,24 @@ export default function Results({
       {sheet === "coverage" && (
         <Sheet
           title="Scan coverage"
+          className="coverage-sheet"
+          action={(!view.app || view.bundlePresent) && (
+            <button className="primary" onClick={() => {
+              setSheet(null);
+              onRefresh();
+            }}>Scan again</button>
+          )}
           closeLabel="Back to Results"
           onClose={() => setSheet(null)}
         >
           <p className="path">{view.folder}</p>
-          <strong>
-            {size(total)} allocated across {count(rowCount)} listed
-            items
-          </strong>
-          <p>
-            Separate items may share blocks. {count(view.skipped)} inaccessible,
-            unsupported or out-of-scope entries. {count(view.links)} symbolic
-            links skipped.
-          </p>
+          <dl className="coverage-counts">
+            <div><dt>Allocated size</dt><dd>{size(total)}</dd></div>
+            <div><dt>Listed items</dt><dd>{count(rowCount)}</dd></div>
+            <div><dt>Inaccessible, unsupported or out of scope</dt><dd>{count(view.skipped)}</dd></div>
+            <div><dt>Symbolic links skipped</dt><dd>{count(view.links)}</dd></div>
+          </dl>
+          <small>Separate items may share allocated blocks.</small>
           {!!view.omitted.length && (
             <ul className="sheet-list">
               {[...new Set(view.omitted)].map((path) => (
@@ -834,16 +844,6 @@ export default function Results({
           {view.note && <p>{view.note}</p>}
           {!view.app && view.volume !== undefined && (
             <VolumeSummary volume={view.volume} />
-          )}
-          {(!view.app || view.bundlePresent) && (
-            <button
-              onClick={() => {
-                setSheet(null);
-                onRefresh();
-              }}
-            >
-              Scan again
-            </button>
           )}
         </Sheet>
       )}

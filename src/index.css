@@ -4,13 +4,13 @@
 
 :root {
   color-scheme: light dark;
-  --bg: #f7f8fa; --panel: #fff; --sheet: #fff; --chrome: #eff1f5;
-  --sidebar: #e9edf2; --ink: #18212d; --muted: #505d6e; --line: #d4dae2;
-  --select: #dbeafe; --accent: #095cb7; --on-accent: #fff; --warn: #884309;
+  --bg: #fff; --panel: #fff; --sheet: #fff; --chrome: #eff1f5;
+  --sidebar: #e9edf2; --ink: #222933; --muted: #505967; --line: #cfd7e1;
+  --select: #dbeafe; --accent: #125dd4; --on-accent: #fff; --warn: #884309;
   --danger: #b52327; --success: #126449; --track: #e1e6ed;
-  --bar1: #176bc4; --bar2: #248b83; --bar3: #8471bc; --bar4: #be8335;
+  --bar1: #125dd4; --bar2: #248b83; --bar3: #8471bc; --bar4: #be8335;
   --radius: 7px; --fast: 120ms; --inset: 12px;
-  font: 13px/1.38 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font: 13px/1.38 Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 @media (prefers-color-scheme: dark) {
@@ -80,31 +80,11 @@ button.sidebar-collapse { background: transparent; border: 0; padding: 7px; marg
   width: min(100%, 560px); margin: auto; flex: none;
   grid-template-columns: minmax(0, 1fr);
 }
-.start header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
-.choices .choice[data-scanning] { background: var(--select); }
-.choice[data-scanning] small { color: var(--accent); font-weight: 600; }
-.choices .choice:focus-visible { outline-offset: -3px; }
-.start > small { text-align: center; color: var(--muted); }
-.choices { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
-.choices .choice { background: transparent; border: 0; padding: var(--inset) 16px; gap: 14px; }
-.choices .choice + .choice { border-top: 1px solid var(--line); }
-.choices .choice:first-child { border-radius: 9px 9px 0 0; }
-.choices .choice:last-child { border-radius: 0 0 9px 9px; }
-.choice > .icon:last-child { opacity: .7; }
-.start .scan-volume { border: 0; background: transparent; padding: 0 0 5px; }
-.start .scan-volume dl > div:nth-child(2) { text-align: center; }
-.start .scan-volume dl > div:last-child { text-align: right; }
-.start .scan-volume dd { font-size: 15px; }
-.start .storage-track { margin-top: 10px; }
 @media (prefers-reduced-motion: no-preference) {
   button:enabled { transition: background-color var(--fast), color var(--fast), filter 90ms; }
 }
 button:enabled:active { filter: brightness(.9); }
 button.primary:enabled:hover { filter: brightness(1.09); }
-@media (max-height: 480px) {
-  .choices .choice { padding-block: 8px; }
-  .workspace .start { gap: 8px; }
-}
 .choice, .receipt-row, .app-item, .sheet-list li {
   width: 100%; display: flex; align-items: center; gap: 11px; padding: 11px;
   border: 1px solid transparent; border-radius: 0; background: var(--panel);
@@ -255,3 +235,29 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 .sources > button { flex: none; }
 .sources .sidebar-collapse { align-self: flex-start; }
 .sources .source-button:last-child { margin-top: auto; }
+
+.last-scan, .saved-bar, .last-actions, .history-settings label {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.last-scan, .saved-bar {
+  justify-content: space-between; padding: 10px 12px;
+  background: var(--panel); border-block: 1px solid var(--line);
+}
+.last-scan .row-copy { flex-basis: 240px; }
+.saved-bar { font-size: 12px; padding-block: 5px; }
+.history-settings { display: grid; gap: 6px; justify-items: start; }
+.history-settings legend { font-weight: 600; margin-bottom: 6px; }
+.history-settings input { accent-color: var(--accent); }
+@media (max-height: 480px) and (min-width: 560px) {
+  .last-scan { padding-block: 6px; }
+  .last-scan .row-copy { gap: 0; }
+}
+
+.coverage-counts { display: grid; gap: 6px; padding-block: 10px; border-block: 1px solid var(--line); }
+.coverage-counts > div { display: flex; justify-content: space-between; gap: 12px; }
+.coverage-counts dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+.coverage-sheet .sheet-content { grid-auto-rows: max-content; }
+@media (max-height: 480px) {
+  .sheet.coverage-sheet { padding: 14px; gap: 8px; }
+  .coverage-sheet .sheet-content { gap: 8px; }
+}

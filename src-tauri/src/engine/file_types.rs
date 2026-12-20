@@ -59,7 +59,7 @@ impl FileType {
     }
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct TypeItem {
     bytes: u64,
@@ -74,7 +74,7 @@ struct Group {
     largest: BinaryHeap<Reverse<TypeItem>>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Category {
     label: FileType,
     pub(super) bytes: u64,
@@ -166,6 +166,10 @@ impl Category {
             .map(|item| json!({"path":item.path,"bytes":item.bytes}))
             .collect();
         json!({"label":self.label.label(),"bytes":self.bytes,"count":self.count,"items":items})
+    }
+
+    pub(super) fn contains(&self, path: &Path) -> bool {
+        self.items.iter().any(|item| item.path == path)
     }
 
     pub(super) fn contains_current(&self, path: &Path) -> bool {
