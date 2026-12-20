@@ -74,7 +74,7 @@ async function run() {
   const start = () => [...document.querySelectorAll<HTMLButtonElement>(
     'nav [aria-label="Start"]:enabled',
   )].find((button) => button.offsetWidth > 0);
-  if (!start()) find(".sidebar-toggle")!.click();
+
   await waitFor(() => !!start(), "Start action unavailable");
   start()!.click();
   await waitFor(() => !!find(".choice"), "Start did not reopen");
@@ -83,6 +83,8 @@ async function run() {
   )!;
   mac.click();
   await waitFor(() => request !== folderRequest && field("h1") === "Preparing scan…", "Preparing missing");
+  assert(find(".active-scan .home-sphere canvas") && find(".toolbar nav .home-settings"),
+    "Scan left the shared layout");
   const before = bounds(),
     first = request;
   const volume = {
@@ -164,10 +166,12 @@ async function run() {
     const target = () => [...document.querySelectorAll<HTMLButtonElement>(
       'nav [aria-label="' + name + '"]',
     )].find((button) => button.offsetWidth && !button.disabled);
-    if (!target()) find(".sidebar-toggle")!.click();
+
     await waitFor(() => !!target(), "Navigation locked: " + name);
     target()!.click();
   }
+  assert(find(".workspace")!.scrollWidth <= find(".workspace")!.clientWidth,
+    "Long paths overflowed the scan");
   await navigate("Start");
   await waitFor(() => !!find("#scan-title"), "Cannot leave Mac scan");
   await emit("scan-progress", { ...event, request, examined: 123 });

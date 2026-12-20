@@ -52,7 +52,7 @@ async function run() {
   await click(save);
   await wait(() => requests.length === 1, "Missing limited scan");
   assert(requests[0].access === "limited" && !requests[0].folders.length, "Limited scope");
-  if (!find('.sources [aria-label="Settings"]')?.offsetWidth) await click(".sidebar-toggle");
+  assert(find('.toolbar [aria-label="Settings"]')?.offsetWidth, "Missing toolbar Settings");
   await click('nav [aria-label="Settings"]');
   await click('input[value="custom"]');
   assert(find(save)?.disabled, "Empty custom selection");

@@ -3,25 +3,15 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: light dark;
-  --bg: #fff; --panel: #fff; --sheet: #fff; --chrome: #eff1f5;
-  --sidebar: #e9edf2; --ink: #222933; --muted: #505967; --line: #cfd7e1;
+  color-scheme: light;
+  --bg: #fff; --panel: #fff; --sheet: #fff; --chrome: #f4f7fb;
+  --ink: #222933; --muted: #505967; --line: #cfd7e1;
   --select: #dbeafe; --accent: #125dd4; --on-accent: #fff; --warn: #884309;
   --danger: #b52327; --success: #126449; --track: #e1e6ed;
   --bar1: #125dd4; --bar2: #248b83; --bar3: #8471bc; --bar4: #be8335;
   --radius: 7px; --fast: 120ms; --inset: 12px;
   font: 13px/1.38 Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1c1d21; --panel: #26282e; --sheet: #2b2d33; --chrome: #24262b;
-    --sidebar: #23252a; --ink: #f3f5f8; --muted: #b8c0ce; --line: #424650;
-    --select: #234469; --accent: #91c6ff; --on-accent: #101e2d; --warn: #ffc073;
-    --danger: #ff918c; --success: #70deb0; --track: #393e49;
-    --bar1: #63adff; --bar2: #4bc4b1; --bar3: #af99ed; --bar4: #ebad5e;
-  }
-  .single-tone { filter: invert(1); }
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
@@ -51,32 +41,34 @@ small { font-size: 12px; }
 .icon { display: inline-flex; flex: none; align-items: center; }
 .icon img { display: block; max-width: none; }
 .shell {
-  height: 100%; display: grid; grid-template-columns: 166px minmax(0, 1fr);
+  height: 100%; display: grid; grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
 }
 .toolbar {
-  grid-column: 1/-1; display: flex; gap: 9px; align-items: center; padding: 12px;
-  background: var(--chrome); border-bottom: 1px solid var(--line);
+  display: flex; position: relative; justify-content: center; align-items: center;
+  padding: 0 2%; height: clamp(44px, 8vh, 64px); font-size: 17px;
 }
-.sidebar-toggle { display: none; }
-.sources { display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--sidebar); padding: 8px; overflow: auto; }
-.source-button {
-  display: flex; width: 100%; gap: 8px; justify-content: flex-start;
-  background: transparent; border: 0; padding: 7px; margin-bottom: 2px; font-weight: 500;
+.toolbar strong { font-weight: 600; }
+.native .toolbar strong { display: none; }
+.sources {
+  position: absolute; inset-inline: 2%; display: flex; align-items: center; gap: 4px;
+  font-size: clamp(12px, 1.2vw, 15px);
 }
+.sources button {
+  padding: 7px clamp(7px, 1vw, 14px); border: none; color: var(--muted);
+  font-weight: 500; border-radius: 9px;
+}
+.sources .home-settings { margin-left: auto; gap: 10px; }
 .source-button[aria-current] { color: var(--accent); background: var(--select); }
+@media (max-width: 780px) {
+  .sources .source-button .icon { display: none; }
+}
 .main-column { min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .workspace { min-height: 0; overflow: auto; padding: 22px; }
 .start, .scan-screen, .receipt { display: grid; gap: 12px; }
 .start, .scan-screen, .app-results, .overview { padding: 2px; }
-button.sidebar-collapse { background: transparent; border: 0; padding: 7px; margin-bottom: 10px; color: var(--muted); }
-@media (min-width: 801px) {
-  .shell.collapsed { grid-template-columns: 50px minmax(0, 1fr); }
-  .collapsed .sources .source-button span { display: none; }
-  .collapsed .sources button { width: 100%; justify-content: center; }
-}
-.workspace:has(> .start), .workspace:has(> .active-scan) { flex: 1; display: flex; }
-.start, .active-scan {
+.workspace:has(> .start), .workspace:has(> .scan-screen) { flex: 1; display: flex; }
+.start, .scan-screen {
   width: min(100%, 560px); margin: auto; flex: none;
   grid-template-columns: minmax(0, 1fr);
 }
@@ -94,7 +86,7 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 .scan-actions, .selection-bar, .actions, .selection-actions, .library-choice, .overview-total {
   display: flex; align-items: center; gap: 9px; justify-content: space-between;
 }
-.active-scan { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+
 .scan-area {
   display: flex; min-width: 0; white-space: nowrap; line-height: 1.5;
 }
@@ -187,9 +179,6 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 .receipt { margin-bottom: 12px; }
 .receipt-row .path { font-size: 12px; }
 @media (max-width: 800px) {
-  .shell { grid-template-columns: minmax(0,1fr); }
-  .sidebar-toggle { display: inline-flex; }
-  .sources { display: none; }
   .workspace { padding: 16px 19px 8px; }
   .selection-bar { margin-inline: 19px; }
 }
@@ -199,15 +188,6 @@ button.primary:enabled:hover { filter: brightness(1.09); }
   .selection-bar { margin-inline: 15px; }
 }
 @media (prefers-contrast: more) { :root { --line: var(--muted); } }
-/* AppKit owns the window title and traffic lights. Keep its window dragging and zoom behavior. */
-@media (min-width: 801px) {
-  .native { grid-template-rows: minmax(0, 1fr); }
-  .native .toolbar { display: none; }
-}
-@media (max-width: 800px) {
-  .native .toolbar { padding-block: 4px; }
-  .native .toolbar strong { display: none; }
-}
 .reclaim-note { display: block; font-size: 11px; }
 .actions button:first-child:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 .sheet-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: rgb(25 22 17 / .33); }
@@ -232,10 +212,6 @@ button.primary:enabled:hover { filter: brightness(1.09); }
 .scope-note { padding-top: 8px; border-top: 1px solid var(--line); }
 .access-path button { flex: none; }
 .access-path bdi { user-select: text; }
-.sources > button { flex: none; }
-.sources .sidebar-collapse { align-self: flex-start; }
-.sources .source-button:last-child { margin-top: auto; }
-
 .last-scan, .saved-bar, .last-actions, .history-settings label {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }

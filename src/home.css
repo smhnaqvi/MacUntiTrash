@@ -105,52 +105,6 @@
   font-weight: 100 900;
   font-display: swap;
 }
-.shell.home-shell {
-  --ink: #222933;
-  --muted: #505967;
-  --accent: #125dd4;
-  --on-accent: white;
-  --panel: white;
-  --line: #cfd7e1;
-  --track: #e8edf3;
-  --select: #e1edff;
-  --warn: #894200;
-  color-scheme: light;
-  color: var(--ink);
-  background: white;
-  font-family:
-    Inter,
-    -apple-system,
-    sans-serif;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-}
-.home-shell .sources,
-.home-shell .sidebar-toggle,
-.native.home-shell .toolbar strong {
-  display: none;
-}
-.home-shell .toolbar {
-  display: flex;
-  position: relative;
-  justify-content: center;
-  background: white;
-  border: 0;
-  padding: 0;
-  height: clamp(44px, 8vh, 64px);
-  font-size: 17px;
-}
-.home-shell .toolbar strong {
-  font-weight: 600;
-}
-.home-shell .home-settings {
-  position: absolute;
-  right: 2%;
-  font-size: clamp(13px, 1.2vw, 15px);
-  color: var(--muted);
-  border: 0;
-  gap: 12px;
-}
 .home-shell .workspace {
   padding: 0;
   display: flex;
@@ -338,4 +292,112 @@
   .home-sphere {
     width: min(85%, 61vh);
   }
+}
+
+/* Keep the same visual anchor as Home while the active source changes. */
+.workspace:has(> .scan-screen) {
+  padding: 0;
+}
+.workspace .scan-screen {
+  width: min(100%, 1440px);
+  padding: 30px 4% 30px 0;
+  grid-template-columns: 52% 46%;
+  gap: 2%;
+  align-items: center;
+}
+.scan-screen .home-sphere {
+  width: min(85%, 66vh);
+}
+.scan-details {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  display: grid;
+  gap: clamp(12px, 2.4vh, 22px);
+  font-variant-numeric: tabular-nums;
+}
+.scan-details h1 {
+  font-size: clamp(26px, 3.5vw, 46px);
+  letter-spacing: -.035em;
+  font-weight: 600;
+  line-height: 1.18;
+  margin-bottom: 5px;
+}
+.scan-details .scan-volume {
+  padding-inline: 0;
+}
+.scan-details .storage-track span {
+  background: var(--accent);
+}
+.scan-details .location-count {
+  color: var(--accent);
+}
+.scan-details .scan-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.scan-details .scan-actions button {
+  min-height: 36px;
+  padding-inline: 18px;
+  border-radius: 9px;
+}
+.scan-details .scan-actions small {
+  max-width: 72%;
+}
+.workspace :is(.results, .overview, .receipt, .app-results, .folder-results) h1 {
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+@media (max-width: 850px) {
+  .workspace .scan-screen {
+    grid-template-columns: 43% 54%;
+    gap: 3%;
+    padding-right: 3%;
+  }
+  .scan-details .scan-volume dt, .scan-details .location-count {
+    font-size: 12px;
+  }
+}
+@media (max-height: 610px) {
+  .workspace .scan-screen { padding-block: 12px; }
+  .scan-screen .home-sphere { width: min(85%, 60vh); }
+  .scan-details { gap: 6px; }
+  .scan-details h1 { font-size: 24px; margin-bottom: 0; }
+  .scan-details .scan-volume { padding-block: 5px; }
+  .scan-details .scan-metrics { gap: 4px 8px; }
+  .scan-details .scan-metrics dd { font-size: 13px; }
+  .scan-details small { font-size: 11px; }
+}
+.disk-overview {
+  display: flex;
+  align-items: center;
+  gap: 4%;
+  margin-block: 6px 12px;
+}
+.disk-overview .home-sphere {
+  flex: none;
+  width: min(23%, 25vh, 236px);
+  margin: 0 3% 0 1%;
+}
+.disk-overview .home-sphere strong {
+  font-size: clamp(11px, 1.05vw, 14px);
+}
+.disk-stats {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.disk-stats .scan-volume, .disk-stats .overview-ledger {
+  border: 0;
+}
+.disk-stats .scan-volume, .disk-stats .overview-total, .disk-stats .overview-measurement {
+  padding: 4px 0;
+}
+.disk-stats .scan-volume dd {
+  font-size: clamp(14px, 1.5vw, 20px);
+}
+.disk-stats .scan-volume dl > div:last-child dd { color: var(--accent); }
+@media (max-height: 560px) {
+  .disk-overview { margin-block: 0; gap: 6%; }
+  .disk-stats { gap: 1px; }
+  .disk-stats .scan-volume, .disk-stats .overview-total, .disk-stats .overview-measurement { padding-block: 2px; }
 }

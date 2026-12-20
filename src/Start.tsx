@@ -83,6 +83,7 @@ export default function Start({
         <StorageSphere
           free={free}
           scanning={!!scanningMac}
+          calm={!scanningMac}
           open={!busy && !scanningMac && history?.last ? onRestore : undefined}
         />
         <div className="home-details">

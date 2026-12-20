@@ -11,6 +11,7 @@ import { enterRows, useMotion } from "./motion";
 import Icon from "./Icon";
 import { scanDate } from "./ScanHistory";
 import Sheet from "./Sheet";
+import StorageSphere from "./StorageSphere";
 import { StartupVolume } from "./StorageBars";
 import { FolderFacts, FolderHeading } from "./FolderDetails";
 import "./results.css";
@@ -714,37 +715,42 @@ export default function Results({
       ) : (
         <>
           {overview ? (
-            <>
-              <p className="scan-summary">
-                {view.savedAt ? "At time of scan" : "Scan complete · Read-only"}{view.accessLabel && " · " + view.accessLabel}
-                {view.scanSummary &&
-                  " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
-              </p>
-              <StartupVolume volume={view.volume} />
-              <section className="overview-ledger" aria-label="Scanned locations">
-                <div className="overview-total">
-                  <div>
-                    <h2>
-                      {view.scanSummary
-                        ? count(view.scanSummary.examined) + " entries examined"
-                        : count(view.rows.length) + " locations listed"}
-                    </h2>
-                    {view.scanSummary?.locations != null && (
-                      <small>
-                        {count(view.scanSummary.locations)} top-level locations handled, including skips
-                      </small>
-                    )}
+            <div className="disk-overview">
+              {view.volume && view.volume.total > 0 && (
+                <StorageSphere scanning={false} free={view.volume.available / view.volume.total} />
+              )}
+              <div className="disk-stats">
+                <p className="scan-summary">
+                  {view.savedAt ? "At time of scan" : "Scan complete · Read-only"}{view.accessLabel && " · " + view.accessLabel}
+                  {view.scanSummary &&
+                    " · " + elapsedTime(view.scanSummary.seconds) + " elapsed"}
+                </p>
+                <StartupVolume volume={view.volume} />
+                <section className="overview-ledger" aria-label="Scanned locations">
+                  <div className="overview-total">
+                    <div>
+                      <h2>
+                        {view.scanSummary
+                          ? count(view.scanSummary.examined) + " entries examined"
+                          : count(view.rows.length) + " locations listed"}
+                      </h2>
+                      {view.scanSummary?.locations != null && (
+                        <small>
+                          {count(view.scanSummary.locations)} top-level locations handled, including skips
+                        </small>
+                      )}
+                    </div>
+                    {coverage}
                   </div>
-                  {coverage}
-                </div>
-                {view.scanSummary?.allocated != null && (
-                  <div className="overview-measurement">
-                    <strong>{size(view.scanSummary.allocated)} allocated in measured files</strong>
-                    <small>Hard links count once. APFS clones can share blocks.</small>
-                  </div>
-                )}
-              </section>
-            </>
+                  {view.scanSummary?.allocated != null && (
+                    <div className="overview-measurement">
+                      <strong>{size(view.scanSummary.allocated)} allocated in measured files</strong>
+                      <small>Hard links count once. APFS clones can share blocks.</small>
+                    </div>
+                  )}
+                </section>
+              </div>
+            </div>
           ) : (
             <div className="full-measurement">{measurement}</div>
           )}

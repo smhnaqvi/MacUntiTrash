@@ -1,3 +1,4 @@
+import StorageSphere from "./StorageSphere";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -166,8 +167,6 @@ export default function App() {
     return () => { current = false; };
   }, []);
   const [settings, setSettings] = useState<"first" | "edit" | null>(null);
-  const [sidebar, setSidebar] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
   const lastResultFocus = useRef<HTMLElement | null>(null);
   const previous = useRef<Position | "receipt" | null>(null);
   const [home, setHome] = useState(false);
@@ -620,7 +619,7 @@ export default function App() {
           pickerFocus.current = trigger?.isConnected
             ? trigger
             : document.getElementById("scan-title") ??
-              shell.current?.querySelector<HTMLButtonElement>(".sidebar-toggle") ?? null;
+              shell.current?.querySelector<HTMLButtonElement>('.sources [data-source="start"]') ?? null;
           return;
         }
         if (mode === "mac" || mode === "restore") scannedAccess.current = policy;
@@ -787,7 +786,6 @@ export default function App() {
   }
   function choose(id: Source, trigger: HTMLButtonElement) {
     if (canNavigate) {
-      setSidebar(false);
       if (id === "start" || id === "mac") {
         setScanHidden(id === "start");
         stayOnStart.current = id === "start";
@@ -800,7 +798,6 @@ export default function App() {
     // Start only hides results. It does not replace the session being validated.
     if (inFlight.current && !(id === "start" && selectionQueue.current.length)) return;
     cancelFolder();
-    setSidebar(false);
     if (id === "start") {
       if (!home && view) {
         const focused = lastResultFocus.current;
@@ -817,7 +814,7 @@ export default function App() {
     } else scan(id, undefined, trigger);
   }
   const navigation = <>
-    {sources.map((item) => (
+    {!startVisible && sources.map((item) => (
       <button
         key={item.id}
         className="source-button"
@@ -832,42 +829,18 @@ export default function App() {
         <span>{item.name}</span>
       </button>
     ))}
-    <button className="source-button" aria-label="Settings" title="Settings"
-      onClick={() => { setSidebar(false); setSettings("edit"); }}>
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor"
-        strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-        <path d="M2 5h3m4 0h7M2 13h7m4 0h3" />
-        <circle cx="7" cy="5" r="2" /><circle cx="11" cy="13" r="2" />
-      </svg>
-      <span>Settings</span>
+    <button className="home-settings" aria-label="Settings" onClick={() => setSettings("edit")}>
+      Settings <img src={new URL("./icons/home-settings.svg", import.meta.url).href} alt="" />
     </button>
   </>;
   const showingResults = view && !home && !scanning && !showReceipt;
   return (
     <>
-      <div ref={shell} className={`shell${startVisible ? " home-shell" : ""}${isTauri() ? " native" : ""}${collapsed ? " collapsed" : ""}`}>
+      <div ref={shell} className={`shell${startVisible ? " home-shell" : ""}${isTauri() ? " native" : ""}`}>
         <header className="toolbar">
-          {startVisible && <button className="home-settings" onClick={() => setSettings("edit")}>
-            Settings <img src={new URL("./icons/home-settings.svg", import.meta.url).href} alt="" />
-          </button>}
-          <button
-            className="sidebar-toggle"
-            onClick={() => setSidebar(true)}
-            disabled={busy && !canNavigate}
-          >
-            <Icon name="menu" size={15} />
-            Sidebar
-          </button>
-          <strong>SpaceGlance</strong>
+          {startVisible && <strong>SpaceGlance</strong>}
+          <nav className="sources" aria-label="Sources">{navigation}</nav>
         </header>
-        <nav className="sources" aria-label="Sources">
-          <button className="sidebar-collapse" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
-            <Icon name="menu" size={16} />
-          </button>
-          {navigation}
-        </nav>
         <div
           className={
             showingResults && !view.app && view.folder !== "/"
@@ -896,17 +869,20 @@ export default function App() {
               />
             )}
             {scanning && !scanHidden ? null : canceled ? (
-              <section className="scan-screen">
-                <h1>Scan canceled</h1>
-                <p>No new results. Nothing was moved.</p>
-                <div className="scan-actions">
-                  <small>Start a new scan when ready.</small>
-                  <button
-                    className="primary"
-                    onClick={(event) => choose(scanSource, event.currentTarget)}
-                  >
-                    Scan Again
-                  </button>
+              <section className="scan-screen canceled-scan">
+                <StorageSphere ambient scanning={false} />
+                <div className="scan-details">
+                  <h1>Scan canceled</h1>
+                  <p>No new results. Nothing was moved.</p>
+                  <div className="scan-actions">
+                    <small>Start a new scan when ready.</small>
+                    <button
+                      className="primary"
+                      onClick={(event) => choose(scanSource, event.currentTarget)}
+                    >
+                      Scan Again
+                    </button>
+                  </div>
                 </div>
               </section>
             ) : !view || home || scanHidden ? (
@@ -1094,7 +1070,7 @@ export default function App() {
           )}
         </div>
       </div>
-      {askRemember && !settings && !sidebar && !busy && view?.canSave && (
+      {askRemember && !settings && !busy && view?.canSave && (
         <Sheet title="Remember your last scan?" closeLabel="Don’t Save" onClose={() => remember(false)}
           action={<button className="primary" onClick={() => remember(true)}>Remember Scan</button>}>
           <p>Browse your last Scan Mac results after reopening SpaceGlance. File names, paths and sizes stay on this Mac.</p>
@@ -1111,15 +1087,6 @@ export default function App() {
             }
             if (settings === "first") scan("mac", undefined, undefined, next);
           }} />
-      )}
-      {sidebar && (
-        <Sheet
-          title="Go to a source"
-          closeLabel="Close"
-          onClose={() => setSidebar(false)}
-        >
-          <nav aria-label="Choose a source">{navigation}</nav>
-        </Sheet>
       )}
       {destination && (
         <Sheet

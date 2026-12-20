@@ -5,22 +5,27 @@ export default function StorageSphere({
   free,
   scanning,
   open,
+  ambient = false,
+  calm = false,
 }: {
   free?: number;
   scanning: boolean;
+  ambient?: boolean;
+  calm?: boolean;
   open?: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const filled = ambient || free !== undefined;
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
-    let release = particles(node, scanning);
+    let release = particles(node, scanning, calm);
     function lost(event: Event) {
       event.preventDefault();
       release?.();
       release = undefined;
     }
-    const restore = () => { release = particles(node, scanning); };
+    const restore = () => { release = particles(node, scanning, calm); };
     node.addEventListener("webglcontextlost", lost);
     node.addEventListener("webglcontextrestored", restore);
     return () => {
@@ -28,7 +33,9 @@ export default function StorageSphere({
       node.removeEventListener("webglcontextrestored", restore);
       release?.();
     };
-  }, [scanning, free !== undefined]);
+  }, [scanning, filled, calm]);
+
+  if (free !== undefined) free = Math.min(1, Math.max(0, free));
 
   // Invert the spherical cap volume fraction h²(3 − 2h), h in diameters.
   const h =
@@ -53,7 +60,7 @@ export default function StorageSphere({
       }
     >
       <div className="home-glass">
-        {free !== undefined && (
+        {filled && (
           <>
             <div className="home-liquid">
               <canvas ref={canvas} aria-hidden="true" />
