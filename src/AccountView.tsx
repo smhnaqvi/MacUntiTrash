@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { session } from "./account";
 import type { Account, AccountAction } from "./account";
 import Sheet from "./Sheet";
+import { gsap, useMotion } from "./motion";
 import "./account.css";
 
 const problems = {
@@ -82,6 +83,44 @@ export default function AccountView({ children }: {children: ReactNode}) {
   const [feedback, setFeedback] = useState("");
   const providers = useRef<HTMLDivElement>(null);
   const focusAfter = useRef<AccountAction>();
+  const login = useRef<HTMLElement>(null);
+  const shownLogin = useRef(false);
+  const showingLogin = !!account && !account.signedIn && busy !== "signOut" && busy !== "delete";
+
+  useMotion(login, [showingLogin], root => {
+    if (shownLogin.current || account?.error) return;
+    const intro = gsap.timeline({
+      defaults: { duration: 0.32, ease: "power2.out", clearProps: "opacity,transform" },
+    });
+    intro
+      .from(".login-icon", {
+        opacity: 0.35, scale: 0.9, y: 14, transformPerspective: 420,
+        rotationX: 16, rotationY: -23, duration: 0.62, ease: "power1.out",
+        boxShadow: "8px 14px 22px -6px rgba(0, 12, 42, 0.38), 0 0 36px 5px rgba(36, 139, 255, 0.22)",
+        clearProps: "opacity,transform,boxShadow",
+      }, 0)
+      .fromTo(".login-sheen", { x: 0, xPercent: -100 }, {
+        x: 0, xPercent: 100, duration: 0.52, ease: "sine.inOut",
+      }, 0.06)
+      .addLabel("logoSettled")
+      .from("h1", { opacity: 0, y: 7 }, "logoSettled")
+      .from(".login-intro", { opacity: 0, y: 5 }, "logoSettled+=0.07")
+      // Keep hit targets stationary when pointerdown finishes the intro.
+      .from(".providers", { opacity: 0 }, "logoSettled+=0.16")
+      .from(".login-links", { opacity: 0 }, "logoSettled+=0.25");
+    const finish = () => { intro.progress(1); };
+    root.addEventListener("pointerdown", finish, true);
+    root.addEventListener("focusin", finish);
+    return () => {
+      root.removeEventListener("pointerdown", finish, true);
+      root.removeEventListener("focusin", finish);
+    };
+  });
+  useEffect(() => {
+    // Count static first views too, including Reduce Motion and restore errors.
+    if (showingLogin) shownLogin.current = true;
+  }, [showingLogin]);
+
   useEffect(() => {
     const unsubscribe = session.subscribe(setAccount);
     void session.run("restore");
@@ -144,8 +183,11 @@ export default function AccountView({ children }: {children: ReactNode}) {
   const error = account.error && problems[account.error];
   const provider = busy === "google" ? "Google" : "Apple";
   return <main className="login" aria-labelledby="login-title">
-    <section className="login-inner">
-      <img className="login-icon" width="94" height="94" src={new URL("../src-tauri/icons/128x128@2x.png", import.meta.url).href} alt=""/>
+    <section ref={login} className="login-inner">
+      <div className="login-icon" aria-hidden="true">
+        <img width="94" height="94" src={new URL("../src-tauri/icons/128x128@2x.png", import.meta.url).href} alt=""/>
+        <span className="login-sheen" />
+      </div>
       <h1 id="login-title">{pending ? "Deletion pending" : "Sign in to SpaceGlance"}</h1>
       <p className="login-intro">{pending ? problems.deletionPending : "Your files and scans stay on this Mac."}</p>
       <div className="providers" ref={providers}>
