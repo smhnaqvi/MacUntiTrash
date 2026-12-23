@@ -3,25 +3,27 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Results from "./Results";
+import Breadcrumbs from "./Breadcrumbs";
 import { scanHistory } from "./ScanHistory";
 import type { HistoryStatus } from "./ScanHistory";
 import type { Access } from "./ScanAccess";
 import ScanAccess, { readAccess } from "./ScanAccess";
-import ScanProgress from "./ScanProgress";
+import ScanProgress, { progressStore } from "./ScanProgress";
 import type { ProgressEvent } from "./ScanProgress";
 import Start, { sources } from "./Start";
 import type { Source } from "./Start";
 import Icon from "./Icon";
 import Sheet from "./Sheet";
 import ReviewDialog from "./ReviewDialog";
-import { ROWS_PER_PAGE, size } from "./model";
-import type { FileTypesPosition, Receipt, Row, View, VolumeStats } from "./model";
+import { allocationRows, ROWS_PER_PAGE, size } from "./model";
+import type { FileTypesPosition, Receipt, Revealed, Row, View, VolumeStats } from "./model";
 import { enter, useMotion } from "./motion";
 
 type Mode = "restore" | "app" | "mac" | "folder" | "library" | "refresh" | "retry";
 interface Position {
   page: number;
   inspected: string | null;
+  revealed: Revealed;
   scrollTop: number;
   tableScrollTop?: number;
   focusPath: string | null;
@@ -61,7 +63,22 @@ function TransferReceipt({
 }) {
   const failed = receipt.results.filter((item) => item.error);
   const moved = receipt.results.filter((item) => !item.error);
-  const [recover, setRecover] = useState(false);
+  const [recoveryOpener, setRecoveryOpener] = useState<HTMLButtonElement | null>(null);
+  const originalPaths = (
+    <ul className="original-paths" aria-label="Original paths of moved items">
+      {moved.map((item) => (
+        <li className="receipt-row" key={item.path}>
+          <Icon name="trash" size={16} />
+          <div className="row-copy">
+            <strong dir="auto">{item.path.split("/").pop()}</strong>
+            <span className="path" dir="ltr" tabIndex={0}
+              onFocus={event => window.getSelection()?.selectAllChildren(event.currentTarget)}>{item.path}</span>
+          </div>
+          <span className="item-bytes">{size(item.bytes)}</span>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <section className="receipt">
       <h1 id="receipt-heading" tabIndex={-1}>
@@ -69,7 +86,9 @@ function TransferReceipt({
       </h1>
       <div className="receipt-summary">
         <p>{size(receipt.bytes)} allocated in moved items. Space is not freed immediately.</p>
-        {!!moved.length && <button onClick={() => setRecover(true)}>Find in Trash</button>}
+        {!!moved.length && <button className="secondary" onClick={event => setRecoveryOpener(event.currentTarget)}>
+          How to Restore…
+        </button>}
       </div>
       {failed.length > 0 && (
         <h2 className="warning">{failed.length} {failed.length === 1 ? "item needs" : "items need"} attention</h2>
@@ -98,34 +117,22 @@ function TransferReceipt({
       {!!moved.length && (
         <details className="moved-items" open={moved.length <= 5}>
           <summary>Moved to Trash · {moved.length}</summary>
-          <ul>
-            {moved.map((item) => (
-              <li className="receipt-row" key={item.path}>
-                <Icon name="trash" size={16} />
-                <span className="path">{item.path}</span>
-                <span className="item-bytes">{size(item.bytes)}</span>
-              </li>
-            ))}
-          </ul>
+          <p>Original paths · Open Trash in Finder to put these items back.</p>
+          {originalPaths}
         </details>
       )}
-      {recover && (
+      {recoveryOpener && (
         <Sheet
-          title="Find the moved items in Trash"
+          title="Restore items from Trash in Finder"
           closeLabel="Back to Receipt"
-          onClose={() => setRecover(false)}
+          returnFocus={recoveryOpener}
+          onClose={() => setRecoveryOpener(null)}
         >
-          <p>
-            Open Trash in Finder. Use Put Back if available. If Finder reports a
-            same-name item, cancel to keep the existing file.
-          </p>
-          <ul className="sheet-list">
-            {moved.map((item) => (
-              <li className="path" key={item.path}>
-                {item.path}
-              </li>
-            ))}
-          </ul>
+          <p>Open Trash from the Dock. Control-click an item and choose <strong>Put Back</strong>.
+            If that option is missing, drag the item to its original folder in Finder.</p>
+          <p className="warning">If a name is already in use, cancel the move to avoid replacing an existing item.</p>
+          <h3>Original paths</h3>
+          {originalPaths}
         </Sheet>
       )}
     </section>
@@ -138,14 +145,20 @@ export default function App() {
   const [bytes, setBytes] = useState<number | null>(0);
   const selectionQueue = useRef<Row[][]>([]);
   const [phase, setPhase] = useState("");
-  const [progress, setProgress] = useState<ProgressEvent | null>(null);
+  const [samples] = useState(progressStore);
+  const [startupVolume, setStartupVolume] = useState<VolumeStats | null>();
+  const [retryScan, setRetryScan] = useState<{ mode: Mode; path?: string } | null>(null);
   const [scanVolume, setScanVolume] = useState<VolumeStats | null>(null);
+  const [scanPath, setScanPath] = useState<string | null>(null);
   const [startupScan, setStartupScan] = useState(false);
   const [message, setMessage] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [page, setPage] = useState(0);
+  const [coverage, setCoverage] = useState(false);
+  const coverageOpener = useRef<HTMLElement | null>(null);
   const [inspected, setInspected] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<Revealed>(null);
   const main = useRef<HTMLElement>(null);
   const shell = useRef<HTMLDivElement>(null);
   const [types, setTypes] = useState<FileTypesPosition | null>(null);
@@ -166,7 +179,11 @@ export default function App() {
     }).catch(() => { /* Keep scanning available if private storage is unavailable. */ });
     return () => { current = false; };
   }, []);
-  const [settings, setSettings] = useState<"first" | "edit" | null>(null);
+  const [settings, setSettings] = useState<"first" | "edit" | "locked" | null>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!phase && retryScan && !settings) retryButton.current?.focus();
+  }, [retryScan, phase, settings]);
   const lastResultFocus = useRef<HTMLElement | null>(null);
   const previous = useRef<Position | "receipt" | null>(null);
   const [home, setHome] = useState(false);
@@ -177,7 +194,8 @@ export default function App() {
   const review = useRef<HTMLButtonElement>(null);
   const pickerFocus = useRef<HTMLElement | null>(null);
   const returnToReview = useRef(false);
-  const request = useRef("");
+  const job = useRef<{ id: string; started: boolean; cancel: boolean } | null>(null);
+  const ready = useRef<Promise<void> | null>(null);
   const serial = useRef(0);
   const inFlight = useRef(false);
   const folderRequest = useRef<number | null>(null);
@@ -193,6 +211,7 @@ export default function App() {
   }, [loadingFolder]);
   const history = useRef(new Map<string, Position>());
   const restore = useRef<Position | "receipt" | null>(null);
+  const [localFocus, setLocalFocus] = useState<{ request: number; position: Position | null }>();
   const picked = useMemo(
     () => new Set(pickedRows.map((row) => row.path)),
     [pickedRows],
@@ -206,32 +225,38 @@ export default function App() {
       ),
     [receipt],
   );
-  const [scanHidden, setScanHidden] = useState(false);
-  const stayOnStart = useRef(false);
-  const [destination, setDestination] = useState<"folder" | "app" | null>(null);
-  const pendingSwitch = useRef<"folder" | "app" | null>(null);
   const busy = Boolean(phase);
   const scanning = phase === "Scanning" || phase === "Preparing scan";
-  const canNavigate = scanning && startupScan && !stopping;
-  const source: Source = scanHidden ? "start" : scanning
-    ? scanSource
-    : home || !view
-      ? "start"
-      : view.app
-        ? "app"
-        : view.root === "/"
-          ? "mac"
-          : "folder";
+  const startVisible = !scanning && (home || !view);
+  const showingResults = view && !home && !scanning && !showReceipt;
+  const explorer = showingResults && !view.app;
+  const overview = explorer && view.folder === "/";
+  const disk = startupVolume?.name || "Startup disk";
+  const scope = startupScan ? disk : scanPath?.split("/").pop() || (scanSource === "app" ? "App review" : "Selected folder");
+  const volume = startVisible || (startupScan && phase === "Preparing scan")
+    ? startupVolume
+    : scanning ? scanVolume : view?.volume;
+  const free = volume && volume.total > 0 && Number.isFinite(volume.available)
+    ? Math.max(0, Math.min(1, volume.available / volume.total)) : undefined;
+
+  useEffect(() => {
+    if (!startVisible) return;
+    let current = true;
+    void invoke<VolumeStats | null>("startup_volume")
+      .then(snapshot => {
+        if (current) setStartupVolume(snapshot && snapshot.total > 0 ? snapshot : null);
+      })
+      .catch(() => { if (current) setStartupVolume(null); });
+    return () => { current = false; };
+  }, [startVisible]);
 
   useMotion(shell, [], (root) => {
     const toolbar = root.querySelector(".toolbar");
     if (toolbar) enter(toolbar, { y: -4 });
   });
-  const canceled = message === "Scan stopped." && (!view || home);
-  const startVisible = !canceled && (scanHidden || (!scanning && (home || !view)));
-  useMotion(main, [startVisible, showReceipt], (root) => {
-    const panel = root.querySelector(".start, .receipt");
-    if (panel) enter(panel);
+  useMotion(main, [startVisible, showReceipt, scanning, view?.session, coverage], (root) => {
+    const panel = root.querySelector(".pane:not([aria-hidden]), .receipt");
+    if (panel) enter(panel, { y: 8 });
   });
   useMotion(shell, [message, reloadFolder], (root) => {
     const notice = root.querySelector(".notice");
@@ -241,27 +266,78 @@ export default function App() {
     if (reloadFolder) reloadButton.current?.focus();
   }, [reloadFolder]);
 
-  useEffect(() => {
+  async function sendStop(id: string) {
+    try {
+      await invoke("stop_scan", { request: id });
+    } catch (error) {
+      if (job.current?.id !== id) return;
+      job.current.cancel = false;
+      setStopping(false);
+      setMessage("Couldn’t cancel the scan. Try again. " + String(error));
+    }
+  }
+
+  function stop() {
+    const current = job.current;
+    if (!current || current.cancel) return;
+    current.cancel = true;
+    setStopping(true);
+    setMessage("");
+    if (current.started) void sendStop(current.id);
+  }
+
+  useLayoutEffect(() => {
+    let mounted = true;
     const preferences = listen("scan-settings", () => {
-      if (!document.querySelector("dialog[open]")) setSettings("edit");
+      if (mounted && !document.querySelector("dialog[open]")) setSettings(inFlight.current ? "locked" : "edit");
     });
-    const listener = listen<{ request: string; volume: VolumeStats | null }>(
+    const listener = listen<{ request: string; volume: VolumeStats | null; scope?: string | null }>(
       "scan-started",
       ({ payload }) => {
-        if (request.current !== payload.request) return;
+        const current = job.current;
+        if (!mounted || !current || current.id !== payload.request || current.started) return;
+        current.started = true;
+        if (current.cancel) void sendStop(current.id);
         setScanVolume(payload.volume);
+        setScanPath(payload.scope ?? null);
         setPhase("Scanning");
       },
     );
     const updates = listen<ProgressEvent>("scan-progress", ({ payload }) => {
-      if (request.current === payload.request) setProgress(payload);
+      if (mounted && job.current?.id === payload.request) samples.update(payload);
     });
+    const registrations = [preferences, listener, updates];
+    ready.current = Promise.all(registrations).then(() => {});
+    void ready.current.catch(() => {});
     return () => {
-      void preferences.then((dispose) => dispose());
-      void listener.then((dispose) => dispose());
-      void updates.then((dispose) => dispose());
+      mounted = false;
+      for (const registration of registrations) void registration.then(dispose => dispose(), () => {});
     };
-  }, []);
+  }, [samples]);
+  useLayoutEffect(() => {
+    if (!explorer) {
+      setCoverage(false);
+      coverageOpener.current = null;
+    } else if (!coverage && coverageOpener.current) {
+      const opener = coverageOpener.current;
+      (opener.isConnected ? opener : main.current?.querySelector<HTMLElement>(".coverage-link"))
+        ?.focus({ preventScroll: true });
+      coverageOpener.current = null;
+    }
+  }, [coverage, explorer]);
+  useEffect(() => {
+    if (!explorer) return;
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented ||
+        document.querySelector("dialog[open]") || reloadFolder) return;
+      event.preventDefault();
+      if (coverage) setCoverage(false);
+      else if (loadingFolder) cancelFolder();
+      else shell.current?.querySelector<HTMLButtonElement>(".back")?.click();
+    }
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [explorer, loadingFolder, coverage, reloadFolder]);
   useLayoutEffect(() => {
     if (!confirm && returnToReview.current) {
       returnToReview.current = false;
@@ -269,9 +345,20 @@ export default function App() {
     }
   }, [confirm]);
   useLayoutEffect(() => {
-    if (!view || !main.current || home) return;
+    if (!view || !main.current || home || scanning || retryButton.current) return;
     const position = restore.current;
     restore.current = null;
+    focusPosition(position);
+  }, [view?.session, home, scanning]);
+
+  // Switching between a file type and its row in the same folder keeps the
+  // session. Restore focus when React commits that request's destination.
+  useLayoutEffect(() => {
+    if (localFocus?.request === serial.current) focusPosition(localFocus.position);
+  }, [localFocus]);
+
+  function focusPosition(position: Position | "receipt" | null) {
+    if (!main.current) return;
     const row =
       position && position !== "receipt" && position.focusPath
         ? main.current.querySelector<HTMLElement>(
@@ -284,7 +371,7 @@ export default function App() {
         position === "receipt" ? "receipt-heading" : position?.types ? "file-types-heading" : "result-heading",
       );
     focus?.focus({ preventScroll: true });
-    main.current.scrollTop =
+    (main.current.querySelector(".allocation-pane") ?? main.current).scrollTop =
       position && position !== "receipt" ? position.scrollTop : 0;
     const table = main.current.querySelector(".table-scroll");
     if (table)
@@ -293,13 +380,14 @@ export default function App() {
     if (position && position !== "receipt" && position.reveal) {
       focus?.scrollIntoView({ block: "nearest" });
     }
-  }, [view?.session, home]);
+  }
 
   async function act(label: string, operation: () => Promise<void>) {
     if (inFlight.current) return;
     cancelFolder();
     inFlight.current = true;
     setReloadFolder(null);
+    setRetryScan(null);
     setPhase(label);
     setMessage("");
     try {
@@ -308,13 +396,11 @@ export default function App() {
       setMessage(String(error));
     } finally {
       inFlight.current = false;
-      request.current = "";
+      job.current = null;
       setStopping(false);
-      setDestination(null);
-      stayOnStart.current = false;
-      setScanHidden(false);
-      setProgress(null);
+      samples.update(null);
       setScanVolume(null);
+      setScanPath(null);
       setPhase("");
     }
   }
@@ -343,10 +429,11 @@ export default function App() {
   function capturePosition(path: string, typeItem?: string): Position {
     return {
       page,
-      inspected: inspected ?? view?.rows[0]?.path ?? null,
+      inspected: inspected ?? (view ? allocationRows(view, revealed, picked, failures)[0]?.path : null) ?? null,
+      revealed,
       ascending,
       types,
-      scrollTop: main.current?.scrollTop ?? 0,
+      scrollTop: (main.current?.querySelector(".allocation-pane") ?? main.current)?.scrollTop ?? 0,
       tableScrollTop: main.current?.querySelector(".table-scroll")?.scrollTop ?? 0,
       focusPath: typeItem ?? (types
         ? document.activeElement?.getAttribute("data-type-item") ?? null
@@ -355,26 +442,35 @@ export default function App() {
   }
 
   const pageSerial = useRef(0);
-  async function readPage(source: View, page: number, ascending: boolean, focus?: string) {
+  // A repeated chart click still needs its own post-commit focus request.
+  const [pageFocus, setPageFocus] = useState<{ path: string }>();
+  useLayoutEffect(() => {
+    if (pageFocus) main.current?.querySelector<HTMLElement>(
+      '[data-inspect-path="' + CSS.escape(pageFocus.path) + '"]',
+    )?.focus();
+  }, [pageFocus]);
+  async function readPage(source: View, page: number, ascending: boolean, focus?: string, revealed: Revealed = null) {
     const listing = await invoke<Pick<View, "rows" | "paging">>("folder_page", {
-      session: source.session, page: { page, ascending, focus },
+      session: source.session, page: { page, ascending, focus, revealed: typeof revealed === "string" ? revealed : null },
     });
     return { ...source, ...listing };
   }
-  async function changePage(page: number, focus?: string, order = ascending) {
-    if (!view?.paging || busy || loadingFolder) return;
+  async function changePage(page: number, focus?: string, nextReveal = revealed, order = ascending) {
+    if (!view || busy || (view.paging && loadingFolder)) return;
     const serial = ++pageSerial.current;
     try {
-      const next = await readPage(view, page, order, focus);
-      if (serial !== pageSerial.current) return;
-      const path = focus ?? next.rows[0]?.path;
-      setView(next);
-      setPage(next.paging!.page);
+      if (view.paging) {
+        const next = await readPage(view, page, order, focus, nextReveal);
+        if (serial !== pageSerial.current) return;
+        focus ??= next.rows[0]?.path;
+        setView(next);
+        page = next.paging!.page;
+      }
+      setPage(page);
       setAscending(order);
-      setInspected(path ?? null);
-      if (path) requestAnimationFrame(() => main.current?.querySelector<HTMLElement>(
-        '[data-inspect-path="' + CSS.escape(path) + '"]',
-      )?.focus());
+      setInspected(focus ?? null);
+      setRevealed(nextReveal);
+      if (focus) setPageFocus({ path: focus });
     } catch (error) {
       if (serial === pageSerial.current) setMessage(String(error));
     }
@@ -382,11 +478,12 @@ export default function App() {
   useLayoutEffect(() => { pageSerial.current++; }, [view?.session, busy, loadingFolder, home, types]);
 
   function showTypeItem(view: View, path: string) {
-    const index = view.rows.findIndex((row) => row.path === path);
+    const index = allocationRows(view, path, picked, failures).findIndex((row) => row.path === path);
     if (index < 0) return null;
     return {
       page: view.paging?.page ?? Math.floor(index / ROWS_PER_PAGE),
       inspected: path,
+      revealed: path,
       focusPath: path,
       scrollTop: 0,
       reveal: true,
@@ -398,6 +495,7 @@ export default function App() {
     setAscending(position?.ascending ?? false);
     setPage(position?.page ?? 0);
     setInspected(position?.inspected ?? null);
+    setRevealed(position?.revealed ?? null);
   }
 
   function openTypeParent(item: string) {
@@ -434,21 +532,16 @@ export default function App() {
         });
         if (folderRequest.current !== id) return;
         if (view.paging) {
-          const next = await readPage(view, valid ? origin.position.page : 0, valid && !!origin.position.ascending);
+          const next = await readPage(view, valid ? origin.position.page : 0, valid && !!origin.position.ascending,
+            valid ? origin.position.inspected ?? undefined : undefined, valid ? origin.position.revealed : null);
           if (folderRequest.current !== id) return;
           setView(next);
         }
-        applyPosition(valid ? origin.position : null);
+        const position = valid ? origin.position : null;
+        applyPosition(position);
+        setLocalFocus({ request: id, position });
         setTypeOrigins((origins) => origins.slice(0, -1));
         setBackTrail((trail) => rewindFolderTrail(trail, origin));
-        requestAnimationFrame(() => {
-          if (main.current) main.current.scrollTop = valid ? origin.position.scrollTop : 0;
-          const itemButton = valid && item
-            ? main.current?.querySelector<HTMLElement>('[data-type-item="' + CSS.escape(item) + '"]')
-            : null;
-          (itemButton ?? document.getElementById(valid ? "file-types-heading" : "result-heading"))
-            ?.focus({ preventScroll: true });
-        });
         return;
       }
       if (typeItem && path === view.folder) {
@@ -458,10 +551,9 @@ export default function App() {
         if (folderRequest.current !== id) return;
         setTypeOrigins((origins) => [...origins, { folder: view.folder, position: current, previousVisitId: backVisit?.id }]);
         setView(target);
-        applyPosition(showTypeItem(target, typeItem));
-        requestAnimationFrame(() => main.current?.querySelector<HTMLElement>(
-          '[data-inspect-path="' + CSS.escape(typeItem) + '"]',
-        )?.focus());
+        const position = showTypeItem(target, typeItem);
+        applyPosition(position);
+        setLocalFocus({ request: id, position });
         return;
       }
       const result = await invoke<"ready" | "reloadRequired">("prepare_folder", { ...args, reload });
@@ -483,7 +575,11 @@ export default function App() {
         ...args,
         preserve: [...picked],
         restoreTypeItem,
-        page: typeItem ? { focus: typeItem } : { page: saved?.page ?? 0, ascending: !!saved?.ascending },
+        page: typeItem ? { focus: typeItem } : {
+          page: saved?.page ?? 0, ascending: !!saved?.ascending,
+          revealed: typeof saved?.revealed === "string" ? saved.revealed : null,
+          focus: saved?.types ? saved.inspected : saved?.focusPath ?? saved?.inspected,
+        },
       });
       history.current.set(view.folder, current);
       let restored = next.typeFocusValid === false ? null : saved;
@@ -603,18 +699,33 @@ export default function App() {
         ? "Preparing scan"
         : "Choosing",
       async () => {
-        request.current = String(++serial.current);
-        const next = mode === "restore"
-          ? await invoke<View>("restore_scan", { access: policy?.mode, folders: policy?.folders })
-          : await invoke<View | null>("run_scan", {
-              mode,
-              access: policy?.mode,
-              folders: policy?.folders,
-              path: path ?? null,
-              request: request.current,
-              session: view?.session ?? 0,
-              preserve: mode === "retry" ? [...picked].filter((p) => p !== path) : null,
-            });
+        const id = String(++serial.current);
+        if (mode !== "restore") job.current = { id, started: false, cancel: false };
+        let next: View | null;
+        try {
+          if (mode !== "restore") {
+            await ready.current;
+            if (job.current?.cancel) {
+              setMessage("Scan stopped.");
+              return;
+            }
+          }
+          next = mode === "restore"
+            ? await invoke<View>("restore_scan", { access: policy?.mode, folders: policy?.folders })
+            : await invoke<View | null>("run_scan", {
+                mode,
+                access: policy?.mode,
+                folders: policy?.folders,
+                path: path ?? null,
+                request: id,
+                session: view?.session ?? 0,
+                preserve: mode === "retry" ? [...picked].filter((p) => p !== path) : null,
+              });
+        } catch (error) {
+          if (String(error) !== "Scan stopped.") setRetryScan({ mode, path });
+          throw error;
+        }
+        job.current = null;
         if (!next) {
           pickerFocus.current = trigger?.isConnected
             ? trigger
@@ -623,8 +734,9 @@ export default function App() {
           return;
         }
         if (mode === "mac" || mode === "restore") scannedAccess.current = policy;
-        if (stayOnStart.current) previous.current = null;
-        setHome(stayOnStart.current);
+        previous.current = null;
+        setHome(false);
+        setPhase(next.canSave ? "Checking scan history" : "");
         setShowReceipt(false);
         setTypes(null);
         if (mode === "refresh" && view) {
@@ -655,11 +767,12 @@ export default function App() {
         if (mode !== "retry") setReceipt(null);
         let saved: Position | undefined;
         if (mode === "retry" && path) {
-          const index = next.rows.findIndex((row) => row.path === path);
+          const index = allocationRows(next, path, picked, failures).findIndex((row) => row.path === path);
           if (index >= 0) {
             saved = {
               page: Math.floor(index / ROWS_PER_PAGE),
               inspected: path,
+              revealed: path,
               scrollTop: 0,
               focusPath: path,
               reveal: true,
@@ -674,6 +787,7 @@ export default function App() {
         setAscending(saved?.ascending ?? false);
         setPage(saved?.page ?? 0);
         setInspected(saved?.inspected ?? null);
+        setRevealed(saved?.revealed ?? null);
         setView(next);
         if (next.canSave && JSON.stringify(readAccess()) === JSON.stringify(scannedAccess.current)) {
           const status = await scanHistory(scannedAccess.current);
@@ -761,40 +875,10 @@ export default function App() {
       setBytes(0);
       setPage(0);
       setInspected(null);
+      setRevealed(null);
     });
   }
-  // Wait for run_scan to release the native session before opening another picker.
-  useEffect(() => {
-    if (busy || !pendingSwitch.current) return;
-    const next = pendingSwitch.current;
-    pendingSwitch.current = null;
-    if (message && message !== "Scan stopped.") return;
-    const trigger = shell.current?.querySelector<HTMLButtonElement>(
-      `.sources [data-source="${next}"]`,
-    );
-    scan(next, undefined, trigger?.offsetWidth ? trigger : undefined);
-  }, [busy, message]);
-
-  async function stop() {
-    try {
-      setStopping(true);
-      await invoke("stop_scan", { request: request.current });
-    } catch (error) {
-      setStopping(false);
-      setMessage(String(error));
-    }
-  }
   function choose(id: Source, trigger: HTMLButtonElement) {
-    if (canNavigate) {
-      if (id === "start" || id === "mac") {
-        setScanHidden(id === "start");
-        stayOnStart.current = id === "start";
-        if (id === "start") requestAnimationFrame(() => document.getElementById("scan-title")?.focus());
-      } else {
-        setDestination(id);
-      }
-      return;
-    }
     // Start only hides results. It does not replace the session being validated.
     if (inFlight.current && !(id === "start" && selectionQueue.current.length)) return;
     cancelFolder();
@@ -814,31 +898,55 @@ export default function App() {
     } else scan(id, undefined, trigger);
   }
   const navigation = <>
-    {!startVisible && sources.map((item) => (
-      <button
-        key={item.id}
-        className="source-button"
-        data-source={item.id}
-        title={item.name}
-        aria-label={item.name}
-        aria-current={source === item.id ? "page" : undefined}
-        disabled={(busy && !canNavigate) || (bytes === null && item.id !== "start")}
-        onClick={(event) => choose(item.id, event.currentTarget)}
-      >
+    {scanning ? <strong className="scope" title={scanPath ?? scope}>{scope}</strong> : explorer ? (
+      <>
+        {!coverage && (
+          <button className="back nav-icon" data-source={backVisit ? undefined : "start"}
+            aria-label={backVisit ? "Back to folder " + (backVisit.path.split("/").pop() || "/") : "Back"}
+            title={backVisit ? "Back" : "Back to Start"}
+            disabled={busy || (!!backVisit && bytes === null)}
+            onClick={event => backVisit ? void browse({ path: backVisit.path, back: backVisit })
+              : choose("start", event.currentTarget)}><Icon name="right" size={16} /></button>
+        )}
+        {backVisit && !coverage && (
+          <button className="nav-icon" data-source="start" title="Start" aria-label="Start" disabled={busy}
+            onClick={event => choose("start", event.currentTarget)}><Icon name="house" size={16} /></button>
+        )}
+        <Breadcrumbs key={view.session} view={view} disk={disk}
+          disabled={busy || coverage || bytes === null}
+          onBrowse={path => void browse({ path })}
+          onReveal={coverage ? undefined : () => void act("Opening Finder", () =>
+            invoke("reveal_in_finder", { session: view.session, path: view.folder }))} />
+        {coverage ? <button className="tertiary" onClick={() => setCoverage(false)}>Done</button> : <>
+          <div className="view-switch" role="group" aria-label="View">
+            <button disabled={busy || bytes === null} aria-pressed={!types} onClick={() => changeTypes(null)}>Folders</button>
+            <button disabled={busy || bytes === null} aria-pressed={!!types} onClick={() => changeTypes(types ?? { label: null, page: 0 })}>File Types</button>
+          </div>
+          <button className="rescan" disabled={busy || bytes === null} title={view.savedAt ? "Start a new Scan Mac" : "Rescan " + view.folder}
+            onClick={() => scan(view.savedAt ? "mac" : "refresh")}>
+            <span aria-hidden="true">↻</span> {view.savedAt ? "Scan Mac" : "Rescan"}
+          </button>
+        </>}
+      </>
+    ) : !startVisible && sources.map((item) => (
+      <button key={item.id} className="source-button" data-source={item.id}
+        title={item.name} aria-label={item.name}
+        disabled={busy || (bytes === null && item.id !== "start")}
+        onClick={(event) => choose(item.id, event.currentTarget)}>
         <Icon name={item.icon} size={18} />
         <span>{item.name}</span>
       </button>
     ))}
-    <button className="home-settings" aria-label="Settings" onClick={() => setSettings("edit")}>
-      Settings <img src={new URL("./icons/home-settings.svg", import.meta.url).href} alt="" />
+    <button className="home-settings" aria-label="Settings" title="Settings" onClick={() => setSettings(inFlight.current ? "locked" : "edit")}>
+      {startVisible && "Settings"} <img src={new URL("./icons/home-settings.svg", import.meta.url).href} alt="" />
     </button>
   </>;
-  const showingResults = view && !home && !scanning && !showReceipt;
+  const screen = scanning ? "scan" : startVisible ? "home" : coverage ? "coverage" : overview ? "overview" : explorer ? "folder" : null;
   return (
     <>
-      <div ref={shell} className={`shell${startVisible ? " home-shell" : ""}${isTauri() ? " native" : ""}`}>
+      <div ref={shell} data-screen={screen} className={`shell${screen ? " split" : ""}${isTauri() ? " native" : ""}`}>
         <header className="toolbar">
-          {startVisible && <strong>SpaceGlance</strong>}
+          {startVisible && <strong className="brand">SpaceGlance</strong>}
           <nav className="sources" aria-label="Sources">{navigation}</nav>
         </header>
         <div
@@ -856,45 +964,24 @@ export default function App() {
                 lastResultFocus.current = event.target;
             }}
           >
-            {scanning && (
-              <ScanProgress
-                hidden={scanHidden}
-                source={scanSource}
-                startup={startupScan}
-                active={phase === "Scanning"}
-                stopping={stopping}
-                volume={scanVolume}
-                progress={progress}
-                onStop={stop}
-              />
-            )}
-            {scanning && !scanHidden ? null : canceled ? (
-              <section className="scan-screen canceled-scan">
-                <StorageSphere ambient scanning={false} />
-                <div className="scan-details">
-                  <h1>Scan canceled</h1>
-                  <p>No new results. Nothing was moved.</p>
-                  <div className="scan-actions">
-                    <small>Start a new scan when ready.</small>
-                    <button
-                      className="primary"
-                      onClick={(event) => choose(scanSource, event.currentTarget)}
-                    >
-                      Scan Again
-                    </button>
-                  </div>
-                </div>
-              </section>
-            ) : !view || home || scanHidden ? (
+            <div className="sphere-layer" hidden={!screen}>
+              <StorageSphere ambient={scanning || !!explorer} free={free} scanning={scanning} label={startVisible}
+                open={startVisible && savedScan?.last && !busy ? () => scan("restore") : undefined} />
+            </div>
+            {scanning ? (
+              <ScanProgress source={scanSource} startup={startupScan} scope={scope}
+                active={phase === "Scanning"} stopping={stopping}
+                free={free} samples={samples} onStop={stop} />
+            ) : !view || home ? (
               <Start
                 access={access}
                 history={savedScan}
                 onRestore={() => scan("restore")}
                 onScan={() => scan("mac")}
-                scanningMac={scanHidden}
-                busy={scanHidden ? stopping : busy || bytes === null}
+                volume={startupVolume}
+                busy={busy || bytes === null}
                 onChoose={choose}
-                resume={!scanHidden && view ? (showReceipt ? "receipt" : "results") : undefined}
+                resume={view ? (showReceipt ? "receipt" : "results") : undefined}
                 onResume={() => {
                   restore.current = previous.current;
                   setHome(false);
@@ -920,8 +1007,8 @@ export default function App() {
               </>
             ) : (
               <>
-                {receipt && (
-                  <button
+                {receipt && !coverage && (
+                  <button className="show-receipt"
                     onClick={() => {
                       if (inFlight.current) return;
                       cancelFolder();
@@ -935,23 +1022,28 @@ export default function App() {
                     View transfer receipt
                   </button>
                 )}
-                {!!view.unavailableRoots?.length && (
+                {!coverage && !!view.unavailableRoots?.length && (
                   <div className="notice" role="status">
                     Some custom folders are unavailable. Choose them again to restore access.{" "}
-                    <button onClick={() => setSettings("edit")}>Review Folders…</button>
+                    <button onClick={() => setSettings(inFlight.current ? "locked" : "edit")}>Review Folders…</button>
                   </div>
                 )}
                 <Results
                   key={view.session}
+                  disk={disk}
+                  coverageOpen={coverage}
+                  onCoverage={trigger => {
+                    coverageOpener.current = trigger;
+                    setCoverage(true);
+                  }}
+                  onSettings={() => setSettings("edit")}
                   view={view}
                   ascending={ascending}
                   onSort={() => {
-                    const path = inspected ?? view.rows[0]?.path;
-                    if (view.paging) { void changePage(0, path, !ascending); return; }
+                    const path = inspected ?? allocationRows(view, revealed, picked, failures)[0]?.path;
+                    if (view.paging) { void changePage(0, path, revealed, !ascending); return; }
                     setInspected(path ?? null);
-                    const ordered = ascending
-                      ? view.rows
-                      : [...view.rows].sort((a, b) => a.bytes - b.bytes);
+                    const ordered = allocationRows(view, revealed, picked, failures, !ascending);
                     setPage(
                       Math.floor(
                         Math.max(
@@ -967,8 +1059,6 @@ export default function App() {
                   picked={picked}
                   onToggle={toggle}
                   onBrowse={(path) => void browse({ path })}
-                  backFolder={backVisit?.path}
-                  onBack={() => backVisit && void browse({ path: backVisit.path, back: backVisit })}
                   types={types}
                   onTypes={changeTypes}
                   onTypeParent={openTypeParent}
@@ -984,7 +1074,8 @@ export default function App() {
                     )
                   }
                   page={page}
-                  onPage={view.paging ? changePage : setPage}
+                  onPage={changePage}
+                  revealed={revealed}
                   inspected={inspected}
                   onInspect={setInspected}
                   failures={failures}
@@ -992,11 +1083,18 @@ export default function App() {
               </>
             )}
           </main>
-          {message && !(message === "Scan stopped." && (!view || home)) && (
+          {message && (
             <div className="notice" role="alert">
-              {message === "Scan stopped." && view
-                ? "Scan stopped. Your previous results and selection are still here."
+              {message === "Scan stopped."
+                ? view ? "Scan cancelled. Your previous results and selection are still here." : "Scan cancelled."
                 : message}
+              {retryScan && <>
+                <button className="primary" ref={retryButton} onClick={() => scan(retryScan.mode, retryScan.path)}>Try Again</button>
+                <button onClick={() => {
+                  setMessage("");
+                  document.getElementById(startVisible ? "scan-title" : "result-heading")?.focus();
+                }}>Back</button>
+              </>}
             </div>
           )}
           {reloadFolder && (
@@ -1023,7 +1121,7 @@ export default function App() {
               {phase}…
             </div>
           )}
-          {showingResults && view.root !== "/" && (
+          {showingResults && !coverage && view.root !== "/" && (
             <footer className="selection-bar" aria-label="Trash selection">
               <div
                 className="selection-summary"
@@ -1078,7 +1176,14 @@ export default function App() {
         </Sheet>
       )}
       {settings && (
-        <ScanAccess history={savedScan} updateHistory={updateHistory} unavailable={view?.unavailableRoots ?? []} first={settings === "first"} onClose={() => setSettings(null)}
+        <ScanAccess locked={settings === "locked"} scope={scope} history={savedScan} updateHistory={updateHistory} unavailable={view?.unavailableRoots ?? []} first={settings === "first"} onClose={() => {
+            setSettings(null);
+            if (settings === "locked" && !scanning) requestAnimationFrame(() => {
+              if (!document.querySelector("dialog[open]")) {
+                (retryButton.current ?? document.getElementById(startVisible ? "scan-title" : "result-heading"))?.focus();
+              }
+            });
+          }}
           onSave={(next) => {
             setSettings(null);
             if (JSON.stringify(next) !== JSON.stringify(access)) {
@@ -1087,24 +1192,6 @@ export default function App() {
             }
             if (settings === "first") scan("mac", undefined, undefined, next);
           }} />
-      )}
-      {destination && (
-        <Sheet
-          title="Stop scanning your Mac?"
-          closeLabel="Keep Scanning"
-          onClose={() => setDestination(null)}
-          action={
-            <button className="primary" disabled={phase !== "Scanning"} onClick={() => {
-              pendingSwitch.current = destination;
-              setDestination(null);
-              void stop();
-            }}>
-              Stop and Continue
-            </button>
-          }
-        >
-          <p>To {destination === "folder" ? "scan a folder" : "review an app"}, stop the current scan. Its progress will be lost.</p>
-        </Sheet>
       )}
       {confirm && bytes !== null && (
         <ReviewDialog

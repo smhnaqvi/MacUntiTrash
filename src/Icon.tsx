@@ -12,6 +12,7 @@ type IconName =
   | "trash"
   | "right"
   | "down"
+  | "more"
   | "menu";
 
 const assets = import.meta.glob<string>("./icons/*.svg", {

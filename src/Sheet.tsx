@@ -8,6 +8,7 @@ export default function Sheet({
   children,
   onClose,
   closeLabel = "Back",
+  primaryClose = false,
   action,
   heading,
   returnFocus,
@@ -17,6 +18,7 @@ export default function Sheet({
   children: ReactNode;
   onClose: () => void;
   closeLabel?: string;
+  primaryClose?: boolean;
   action?: ReactNode;
   heading?: ReactNode;
   returnFocus?: HTMLElement | null;
@@ -110,7 +112,7 @@ export default function Sheet({
           {children}
         </div>
         <div className="actions">
-          <button ref={close} onClick={onClose}>
+          <button className={!action || primaryClose ? "primary" : "secondary"} ref={close} onClick={onClose}>
             {closeLabel}
           </button>
           {action}

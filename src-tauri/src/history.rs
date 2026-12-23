@@ -28,6 +28,7 @@ pub async fn scan_history(
         } else {
             None
         };
+        auth::require()?;
         let history = store(&app)?;
         history.configure(enabled, clear)?;
         if let Some(ref mut slot) = slot {
@@ -49,6 +50,7 @@ pub async fn save_scan(app: AppHandle, session: u64) -> Result<Value, String> {
         let state = app.state::<State>();
         let mut slot = state.lock()?;
         let view = checked(&mut slot, session)?;
+        auth::require()?;
         let history = store(&app)?;
         history.save(view)?;
         Ok(history.status(Some(&view.access)))
@@ -66,6 +68,7 @@ pub async fn restore_scan(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<State>();
         let mut slot = state.lock()?;
+        auth::require()?;
         let mut view = store(&app)?.restore(Access::parse(Some(&access), folders)?)?;
         state.navigation.lock().unwrap().invalidate();
         slot.0 += 1;

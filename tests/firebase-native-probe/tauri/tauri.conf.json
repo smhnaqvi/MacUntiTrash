@@ -1,0 +1,34 @@
+{
+  "productName": "SpaceGlanceFirebaseTauriProbe",
+  "version": "0.1.0",
+  "identifier": "local.spaceglance.firebase-tauri-probe",
+  "build": {
+    "frontendDist": "web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "probe",
+        "visible": false,
+        "focus": false,
+        "incognito": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": [],
+    "resources": {
+      "sdk/Resources/": "./"
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "frameworks": ["sdk/libsession_probe.dylib"]
+    }
+  }
+}

@@ -1,31 +1,32 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { particles } from "./particles";
 
-export default function StorageSphere({
+export default memo(function StorageSphere({
   free,
   scanning,
   open,
   ambient = false,
-  calm = false,
+  label = false,
 }: {
   free?: number;
   scanning: boolean;
   ambient?: boolean;
-  calm?: boolean;
+  label?: boolean;
   open?: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const filled = ambient || free !== undefined;
+  const running = useRef(scanning);
+  useLayoutEffect(() => { running.current = scanning; }, [scanning]);
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
-    let release = particles(node, scanning, calm);
+    let release = particles(node, running);
     function lost(event: Event) {
       event.preventDefault();
       release?.();
       release = undefined;
     }
-    const restore = () => { release = particles(node, scanning, calm); };
+    const restore = () => { release = particles(node, running); };
     node.addEventListener("webglcontextlost", lost);
     node.addEventListener("webglcontextrestored", restore);
     return () => {
@@ -33,15 +34,15 @@ export default function StorageSphere({
       node.removeEventListener("webglcontextrestored", restore);
       release?.();
     };
-  }, [scanning, filled, calm]);
+  }, []);
 
   if (free !== undefined) free = Math.min(1, Math.max(0, free));
 
   // Invert the spherical cap volume fraction h²(3 − 2h), h in diameters.
   const h =
     free === undefined ? 0 : 0.5 - Math.sin(Math.asin(1 - 2 * free) / 3);
-  const y = 6.5 + 87 * h;
-  const label =
+  const y = h * 100;
+  const available =
     free === undefined
       ? ""
       : (free > 0 && free < 0.001
@@ -60,14 +61,10 @@ export default function StorageSphere({
       }
     >
       <div className="home-glass">
-        {filled && (
-          <>
-            <div className="home-liquid">
-              <canvas ref={canvas} aria-hidden="true" />
-            </div>
-            <div className="home-surface" />
-          </>
-        )}
+        <div className="home-liquid" hidden={!ambient && free === undefined}>
+          <canvas ref={canvas} aria-hidden="true" />
+        </div>
+        {free !== undefined && <div className="home-surface" />}
         {open && (
           <button
             aria-label="View Last Scan"
@@ -76,12 +73,12 @@ export default function StorageSphere({
           />
         )}
       </div>
-      {label && (
+      {label && available && (
         <>
-          <strong>{label}</strong>
+          <strong>{available}</strong>
           <svg className="home-leader" viewBox="0 0 100 100" aria-hidden="true">
             <path
-              d={`M54 ${y} L61 0 H64`}
+              d={`M54 ${y} L63 -7 H66`}
               stroke="currentColor"
               strokeWidth=".34"
               fill="none"
@@ -92,4 +89,4 @@ export default function StorageSphere({
       )}
     </div>
   );
-}
+});

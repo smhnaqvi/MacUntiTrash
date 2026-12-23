@@ -33,16 +33,16 @@ Check changes with `npm run build` and `cargo test --manifest-path src-tauri/Car
 
 ## Local build and rollback
 
-Run `npm run tauri -- build --bundles app` to build a local application without changing the version. The default output is `src-tauri/target/release/bundle/macos/SpaceGlance.app`. A local build has no distribution guarantee. For a signed distribution DMG, verify the signature and notarization before copying SpaceGlance to Applications. Keep the previous verified application until testing is complete. To roll back, quit SpaceGlance and restore that copy. Replacing the app does not undo Trash operations.
+Set `GOOGLE_SERVICE_INFO_PLIST` to the absolute path of the SpaceGlance macOS Firebase client file. Run `npm run release:local` to check unsigned debug packaging without changing the version. This build cannot validate real sign-in. Plain Cargo debug builds deny protected commands when the native library is absent. The production release script links the Swift library and bundles the SDK resources. Never ship a debug build.
 
 ## Mac App Store build
 
-Register `com.deviatech.spaceglance` in Apple Developer, create a **Mac App Store Connect** provisioning profile, and install Apple Distribution and Mac Installer Distribution certificates. A full Xcode installation is required.
+Use the existing `com.deviatech.spaceglance` App ID with Sign in with Apple and Keychain access. Create a **Mac App Store Connect** provisioning profile, and install Apple Distribution and Mac Installer Distribution certificates. A full Xcode installation is required.
 
-Set `APPLE_TEAM_ID`, `APPLE_SIGNING_IDENTITY`, `APPLE_INSTALLER_SIGNING_IDENTITY`, and `APP_STORE_PROVISION_PROFILE` in your build environment, then run:
+Follow the [publisher checklist](docs/mvp/08-TestFlight-Publisher-fa.md). Set `APPLE_BUILD_NUMBER`, `GOOGLE_SERVICE_INFO_PLIST`, `APPLE_TEAM_ID`, `APPLE_SIGNING_IDENTITY`, `APPLE_INSTALLER_SIGNING_IDENTITY`, and `APP_STORE_PROVISION_PROFILE` in your build environment, then run:
 
 ```bash
 npm run release:app-store
 ```
 
-This creates a sandboxed `.app` and signed `.pkg` under `src-tauri/target/release/bundle/macos/`. Confirm the bundle ID, signing, sandbox permissions, and scan/Trash behavior on a clean Mac before uploading the package to App Store Connect. `npm run release:local` is only for local, non-store builds.
+This creates a sandboxed `.app` and signed `.pkg` under `src-tauri/target/release/bundle/macos/`. Confirm the bundle ID, signing, sandbox permissions, and scan/Trash behavior on a clean Mac before uploading the package to App Store Connect. For a standalone app, `npm run release:direct` uses a Developer ID Application identity and `DEVELOPER_ID_PROVISION_PROFILE` instead of the store profile and installer. Verify signing, notarization and stapling separately before distributing.

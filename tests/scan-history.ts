@@ -60,11 +60,11 @@ async function run() {
   await click("dialog .primary");
   await wait(() => saves === 1, "Not saved");
   await click('[data-source="start"]');
-  await wait(() => find(".last-scan .primary"), "Saved scan link missing");
+  await wait(() => find(".last-scan .tertiary"), "Saved scan link missing");
   await click(".home-glass button");
-  await wait(() => find(".saved-bar"), "Missing history banner");
+  await wait(() => find(".allocation-note small")?.textContent?.includes("Saved scan"), "Missing history banner");
   if (scans !== 1 || find(".selection-bar")) throw Error("Restore scanned or enabled Trash");
-  await click(".saved-bar button");
+  await click(".rescan");
   await wait(() => saves === 2, "Rescan did not replace snapshot");
   await emit("scan-settings", null);
   await click(".history-settings input");

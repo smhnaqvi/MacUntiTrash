@@ -1,5 +1,5 @@
 // One static vertex buffer. Particle motion runs in the vertex shader.
-export function particles(canvas: HTMLCanvasElement, scanning: boolean, calm: boolean) {
+export function particles(canvas: HTMLCanvasElement, scanning: { current: boolean }) {
   const gl = canvas.getContext("webgl", {
     powerPreference: "low-power",
     antialias: false,
@@ -97,7 +97,7 @@ export function particles(canvas: HTMLCanvasElement, scanning: boolean, calm: bo
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const speed = scanning ? 4 : calm ? 0.25 : 1;
+  let speed = 0.25;
   const glass = canvas.parentElement!.parentElement!;
   let last = 0,
     time = 0,
@@ -112,14 +112,21 @@ export function particles(canvas: HTMLCanvasElement, scanning: boolean, calm: bo
   function draw(now: number) {
     frame = 0;
     if (!gl || document.hidden || gl.isContextLost()) return;
-    const dt = Math.min(0.06, (now - last) / 1000);
+    const dt = last ? Math.min(0.06, (now - last) / 1000) : 0;
+    const width = Math.round(canvas.clientWidth * Math.min(2.5, Math.max(1.7, devicePixelRatio)));
+    if (!width) return;
+    const resizeNeeded = width !== canvas.width || width !== canvas.height;
     if (!reduced.matches) {
       schedule();
-      if (now - last < 31) return;
-      time += dt;
+      if (!resizeNeeded && last && now - last < 31) return;
+      const target = scanning.current ? 1.05 : 0.25;
+      speed += (target - speed) * (1 - Math.exp(-dt / 0.16));
+      time += dt * speed;
     }
+    // A backing-buffer resize clears WebGL. Always paint in the same frame.
+    if (resizeNeeded) canvas.width = canvas.height = width;
     last = now;
-    const ease = 1 - Math.exp(-dt / (calm ? 0.34 : 0.24));
+    const ease = 1 - Math.exp(-dt / 0.34);
     x += (dx - x) * ease;
     y += (dy - y) * ease;
     if (reduced.matches) {
@@ -130,9 +137,7 @@ export function particles(canvas: HTMLCanvasElement, scanning: boolean, calm: bo
     }
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    const beam =
-      scanning && !reduced.matches ? 1.18 - 2.36 * ((time / 1.9) % 1) : 3;
-    gl.uniform4f(state, time * speed, 0, beam, canvas.width / 410);
+    gl.uniform4f(state, time, 0, 3, canvas.width / 410);
     gl.uniform4f(
       camera,
       reduced.matches ? 0 : x,
@@ -142,17 +147,17 @@ export function particles(canvas: HTMLCanvasElement, scanning: boolean, calm: bo
     );
     gl.drawArrays(gl.POINTS, 0, data.length / 4);
   }
-  const resize = new ResizeObserver(() => {
-    canvas.width = canvas.height = Math.round(
-      canvas.clientWidth * Math.min(2.5, Math.max(1.7, devicePixelRatio)),
-    );
+  const resize = new ResizeObserver(schedule);
+  function visibility() {
+    cancelAnimationFrame(frame);
+    last = frame = 0;
     schedule();
-  });
+  }
   resize.observe(canvas);
   function move(event: PointerEvent) {
     if (reduced.matches) return;
     const bounds = glass.getBoundingClientRect();
-    const scale = calm ? 0.5 : 1;
+    const scale = 0.5;
     dx = ((event.clientX - bounds.left) / bounds.width - 0.5) * 0.44 * scale;
     dy = ((event.clientY - bounds.top) / bounds.height - 0.5) * 0.5 * scale;
   }
@@ -161,7 +166,7 @@ export function particles(canvas: HTMLCanvasElement, scanning: boolean, calm: bo
   }
   glass.addEventListener("pointermove", move);
   glass.addEventListener("pointerleave", reset);
-  document.addEventListener("visibilitychange", schedule);
+  document.addEventListener("visibilitychange", visibility);
   reduced.addEventListener("change", schedule);
   return () => {
     cancelAnimationFrame(frame);
@@ -169,7 +174,7 @@ export function particles(canvas: HTMLCanvasElement, scanning: boolean, calm: bo
     glass.style.removeProperty("--light");
     glass.removeEventListener("pointermove", move);
     glass.removeEventListener("pointerleave", reset);
-    document.removeEventListener("visibilitychange", schedule);
+    document.removeEventListener("visibilitychange", visibility);
     reduced.removeEventListener("change", schedule);
     dispose();
   };

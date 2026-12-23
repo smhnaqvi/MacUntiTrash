@@ -239,7 +239,13 @@ mod tests {
                     .load(Path::new(path), Access::Full, &AtomicBool::new(false))
                     .unwrap()
                     .unwrap();
-                let page = folder.listing(&PageRequest::default());
+                let mut page = folder.listing(&PageRequest::default());
+                if path == "/Users" {
+                    // All 6,000 equal allocations are smaller than 0.1%.
+                    assert_eq!(page["paging"]["visibleCount"], 0);
+                    assert_eq!(page["paging"]["positive"], 6000);
+                    page = folder.listing(&serde_json::from_value(json!({"others":true})).unwrap());
+                }
                 assert_eq!(page["rows"].as_array().unwrap().len(), 100);
                 println!("{path} including first page {:?}", start.elapsed());
             }

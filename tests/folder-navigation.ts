@@ -35,6 +35,7 @@ let startupExtra = false;
 let rejectValidation = false;
 let rejectFocusOnce = false;
 let invalidFocusOnce = false;
+const folderCapturedAt = Date.UTC(2025, 0, 2, 12);
 const typePaths = Array.from({ length: 32 }, (_, i) =>
   "/Fixture/Albums/Track-" + String(i).padStart(2, "0") + ".txt",
 );
@@ -169,7 +170,11 @@ mockIPC(
           startupExtra = true;
           changeListingOnRefresh = false;
         }
-        return { ...snapshot(), ...(args.mode === "refresh" ? { refreshListingChanged: changed } : {}) };
+        return {
+          ...snapshot(),
+          ...(args.mode === "folder" ? { capturedAt: folderCapturedAt } : {}),
+          ...(args.mode === "refresh" ? { refreshListingChanged: changed, capturedAt: Date.now() } : {}),
+        };
       case "prepare_folder":
         if (holdNext) {
           holdNext = false;
@@ -182,7 +187,9 @@ mockIPC(
         return "ready";
       case "activate_folder":
         current = args.path!;
-        return { ...snapshot(), ...(args.restoreTypeItem
+        return { ...snapshot(),
+          ...(current === "/Fixture" && current === root ? { capturedAt: folderCapturedAt } : {}),
+          ...(args.restoreTypeItem
           ? { typeFocusValid: args.restoreTypeItem !== firstItem || !removedItem }
           : {}) };
       case "validate_type_item":
@@ -231,13 +238,27 @@ async function until<T>(
 function assert(value: unknown, message: string) {
   if (!value) throw Error(message);
 }
-const heading = () => document.querySelector("h1")?.textContent;
+const heading = () => {
+  const current = document.querySelector(".breadcrumbs > :last-child bdi")?.textContent;
+  return document.querySelector('[data-screen="overview"]') ? "Storage overview" : current;
+};
 const button = (text: string) =>
   [...document.querySelectorAll("button")].find(
     (el) => el.offsetWidth && el.textContent?.trim() === text && !el.disabled,
   );
 async function click(text: string) {
   (await until(() => button(text), "Missing control: " + text)).click();
+}
+async function control(selector: string) {
+  (await until(() => document.querySelector<HTMLButtonElement>(selector + ":enabled"), selector)).click();
+}
+async function rescan() {
+  await control(".rescan");
+  await frame();
+}
+async function start() {
+  await control('[data-source="start"]');
+  await until(() => document.querySelector(".choice"), "Home did not open");
 }
 async function open(path: string) {
   const target = await until(
@@ -270,7 +291,7 @@ async function hold(path: string) {
   const resolve = await until(() => releaseLoad, "No pending folder request");
   releaseLoad = undefined;
   assert(
-    !document.querySelector(".scan-screen"),
+    !document.querySelector(".active-scan"),
     "Folder load replaced current results",
   );
   return resolve;
@@ -290,8 +311,18 @@ async function run() {
   mac.click();
   await at("Storage overview");
   const heights = [...document.querySelectorAll("tbody tr")].map(row => row.getBoundingClientRect().height);
-  assert(heights.length === 2 && heights[0] === heights[1] && heights[0] <= 34,
+  assert(heights.length === 2 && heights[0] === heights[1] && heights[0] <= 46,
     "Skipped entries changed the row height");
+  const warningRow = document.querySelector('[data-inspect-path="/Albums"]')!.closest("tr")!;
+  const clearRow = document.querySelector('[data-inspect-path="/Exports"]')!.closest("tr")!;
+  assert(warningRow.querySelector(".status-cell")?.textContent?.includes("2 skipped") &&
+    clearRow.cells[0].colSpan === 2 &&
+    clearRow.cells[0].getBoundingClientRect().width > warningRow.cells[0].getBoundingClientRect().width,
+    "A clear row did not reclaim the status space");
+  for (const column of [".bytes", ".share-cell", ".info-cell"]) {
+    const x = (row: HTMLTableRowElement) => row.querySelector(column)!.getBoundingClientRect().x;
+    assert(Math.abs(x(warningRow) - x(clearRow)) <= 1, "Status changed alignment of " + column);
+  }
   for (const [name, storage, coverage] of [
     ["Albums", "8 KiB allocated", "2 entries skipped"],
     ["Exports", "0 B allocated", "No entries skipped"],
@@ -327,6 +358,11 @@ async function run() {
         sheet.textContent?.includes(coverage),
       "Wrong folder measurement or coverage",
     );
+    const path = sheet.querySelector<HTMLInputElement>(".folder-path");
+    assert(path?.readOnly && path.value === "/" + name && sheet.textContent?.includes("read-only"),
+      "Missing original path or read-only explanation");
+    assert(sheet.querySelector(".folder-share")?.textContent === (name === "Albums" ? "100.0%" : "0.0%"),
+      "Folder share does not match the listed allocation");
     assert(
       [...sheet.querySelectorAll(".actions button")]
         .map((b) => b.textContent)
@@ -363,6 +399,15 @@ async function run() {
     "Browsing invoked a scan",
   );
 
+  // Coverage is a view within the same session, with no extra scan.
+  await control(".coverage-link");
+  await until(() => document.getElementById("coverage-heading"), "Missing coverage");
+  assert(!document.querySelector("dialog") &&
+    document.querySelector(".coverage-pane h2")?.textContent === "2 entries skipped", "Wrong disk coverage");
+  await click("Done");
+  await until(() => document.activeElement?.classList.contains("coverage-link"), "Coverage focus not restored");
+  assert(heading() === "Storage overview" && scans().length === 1, "Coverage navigated away");
+
   // A new destination wins even if a previous preparation completes afterwards.
   const first = await hold("/Albums");
   await open("/Exports");
@@ -373,15 +418,17 @@ async function run() {
     heading() === "Exports" && activations().length === 7,
     "Old navigation activated",
   );
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await at("Exports");
   await until(() => scans().length === 2, "Refresh did not invoke native scan");
+  assert(document.querySelector(".allocation-note small"), "Refreshed folder lacks its completion time");
   await back("/");
   await at("Storage overview");
+  assert(!document.querySelector(".allocation-note small"),
+    "Untimestamped original index inherited a child folder’s refresh time");
   const second = await hold("/Albums");
-  if (!button("Scan a Folder")) await click("Sidebar");
-  await click("Scan a Folder");
+  await start();
+  await control('.choice[aria-label="Scan a Folder"]');
   await at("Fixture");
   second();
   await frame();
@@ -389,6 +436,8 @@ async function run() {
     heading() === "Fixture" && activations().length === 8,
     "Old scope activated",
   );
+  const folderStamp = document.querySelector(".allocation-note small")?.textContent;
+  assert(folderStamp?.includes("2025"), "Folder result did not use its capture time");
 
   await open("/Fixture/Albums");
   await at("Albums");
@@ -405,8 +454,7 @@ async function run() {
   const workspace = document.querySelector("main")!;
   workspace.scrollTop = 42;
   const top = workspace.scrollTop;
-  if (!button("Start")) await click("Sidebar");
-  await click("Start");
+  await start();
   await click("Return to results");
   await at("Albums");
   assert(
@@ -415,8 +463,16 @@ async function run() {
       !calls.slice(beforeStart).some(({cmd}) => ["run_scan", "prepare_folder", "activate_folder"].includes(cmd)),
     "Start lost position, selection or triggered traversal",
   );
-  await click("Allocated size");
+  await control(".sort");
   await back("Fixture");
+  await at("Fixture");
+  assert(document.querySelector(".allocation-note small")?.textContent === folderStamp,
+    "Cached folder lost its capture time on Back");
+  await control(".coverage-link");
+  await until(() => document.getElementById("coverage-heading"), "Missing cached scan coverage");
+  assert(document.querySelector(".coverage-pane .scan-date")?.textContent === folderStamp,
+    "Cached folder coverage lost its capture time");
+  await click("Done");
   await at("Fixture");
   await open("/Fixture/Exports");
   await at("Exports");
@@ -425,14 +481,14 @@ async function run() {
   await open("/Fixture/Albums");
   await at("Albums");
   assert(
-    button("Size: smallest first") &&
+    document.querySelector('.sort[aria-pressed="true"]') &&
       document.querySelector(
         'input[aria-label="Check /Fixture/Albums/Notes.txt"]:checked',
       ),
     "Sort or checked path lost",
   );
   assert(
-    document.querySelector("footer")?.textContent?.includes("8 KiB allocated"),
+    document.querySelector(".selection-bar")?.textContent?.includes("8 KiB allocated"),
     "Allocated total changed",
   );
   assert(
@@ -441,8 +497,7 @@ async function run() {
       .every((c) => c.args.preserve?.join() === "/Fixture/Albums/Notes.txt"),
     "Picks were not carried across navigation",
   );
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await until(
     () => !document.querySelector("input:checked") && heading() === "Albums",
     "Explicit refresh kept old selection",
@@ -541,11 +596,20 @@ async function run() {
   );
   assert(scans().length === scanCount, "File type navigation invoked a scan");
 
+  await control(".coverage-link");
+  await until(() => document.getElementById("coverage-heading"), "Missing folder coverage");
+  await click("Show Details");
+  await click("Access Settings");
+  await click("Cancel");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await until(() => document.activeElement?.classList.contains("coverage-link"), "Escape missed coverage opener");
+  assert(heading() === "Fixture" && document.querySelector(".result-pages")?.textContent?.includes("Page 2 of 2") &&
+    scans().length === scanCount, "Coverage changed the type page");
+
+  document.querySelector<HTMLButtonElement>('[data-type-item="' + item + '"]')!.focus();
   const beforeResume = calls.length;
-  const trigger = button("Sidebar") ?? button("Start")!;
-  trigger.focus();
-  if (trigger.textContent?.trim() === "Sidebar") await click("Sidebar");
-  await click("Start");
+  document.querySelector<HTMLButtonElement>('[data-source="start"]')!.focus();
+  await start();
   await click("Return to results");
   await at("Fixture");
   assert(
@@ -623,6 +687,11 @@ async function run() {
   await typePage();
   (await typeButton(deepItem)).click();
   await at("Deep");
+  const crumbs = [...document.querySelectorAll(".breadcrumbs bdi")].map(crumb => crumb.textContent);
+  assert(crumbs.join("/") === "Fixture/Albums/Deep" &&
+    !document.querySelector('.breadcrumbs button[aria-label="Show parent folders"]') &&
+    document.querySelectorAll(".breadcrumbs > .icon img").length === 2,
+    "Three-segment path hid a parent or showed unnecessary overflow");
   await click("Back to File Types");
   await at("Albums");
   await until(
@@ -740,8 +809,7 @@ async function run() {
 
   // Refresh expires type origins saved inside older normal Back visits.
   paginationFixture = false;
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await until(() => !!button("File Types"), "Initial refresh did not finish");
   await typePage();
   (await typeButton(firstItem)).click();
@@ -750,8 +818,7 @@ async function run() {
   await at("Fixture");
   removeOnRefresh = true;
   const refreshCount = scans().length;
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await until(() => removedItem, "Refresh did not remove the fixture item");
   await until(() => !!button("File Types"), "Refresh did not finish");
   unavailablePath = "/Fixture/Albums";
@@ -798,8 +865,7 @@ async function run() {
   // An unchanged child refresh must preserve the parent's independent visit.
   collisionFixture = false;
   paginationFixture = true;
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await click("Next");
   await until(
     () => document.querySelector('[data-inspect-path="/Fixture/Albums"]'),
@@ -807,8 +873,7 @@ async function run() {
   );
   await open("/Fixture/Albums");
   await at("Albums");
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await until(() => !!button("File Types"), "Child refresh did not finish");
   await backTo("Fixture");
   await at("Fixture");
@@ -823,8 +888,7 @@ async function run() {
 
   // Refreshing a sibling must preserve an unaffected same-folder type origin.
   paginationFixture = false;
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await until(
     () => document.querySelector('[data-inspect-path="/Fixture/Albums"]'),
     "Parent fixture did not reset",
@@ -842,8 +906,7 @@ async function run() {
   await at("Fixture");
   await open("/Fixture/Exports");
   await at("Exports");
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await until(() => !!button("File Types"), "Sibling refresh did not finish");
   await backTo("Fixture");
   await at("Fixture");
@@ -863,16 +926,15 @@ async function run() {
   // The pinned startup overview must not restore a type origin whose item was deleted.
   startupFixture = true;
   removedItem = false;
-  if (!button("Scan Mac")) await click("Sidebar");
-  await click("Scan Mac");
+  await start();
+  await control('.choice[aria-label="Scan Mac"]');
   await at("Storage overview");
   await click("File Types");
   (await until(() => document.getElementById("file-type-txt"), "Startup type category missing")).click();
   (await typeButton(firstItem)).click();
   await at("Albums");
   removeOnRefresh = true;
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await until(() => removedItem, "Startup item was not removed");
   await until(() => !!button("File Types"), "Startup child refresh did not finish");
   await backTo("/");
@@ -892,8 +954,8 @@ async function run() {
   removedItem = false;
   startupExtra = false;
   startupManyTypes = true;
-  if (!button("Scan Mac")) await click("Sidebar");
-  await click("Scan Mac");
+  await start();
+  await control('.choice[aria-label="Scan Mac"]');
   await at("Storage overview");
   await click("File Types");
   (await until(() => document.getElementById("file-type-txt"), "Startup category missing")).click();
@@ -901,8 +963,7 @@ async function run() {
   (await typeButton(firstItem)).click();
   await at("Albums");
   changeListingOnRefresh = true;
-  await click("Scan Coverage");
-  await click("Scan again");
+  await rescan();
   await until(() => startupExtra, "Changed startup listing was not returned");
   await until(() => !!button("File Types"), "Startup refresh did not finish");
   await backTo("/");
@@ -923,8 +984,8 @@ async function run() {
   // An inspected folder is not a focused File Types item.
   startupFixture = false;
   startupManyTypes = false;
-  if (!button("Scan a Folder")) await click("Sidebar");
-  await click("Scan a Folder");
+  await start();
+  await control('.choice[aria-label="Scan a Folder"]');
   await at("Fixture");
   await open("/Fixture/Albums");
   await at("Albums");

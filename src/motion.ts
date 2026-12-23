@@ -25,7 +25,7 @@ export function enter(targets: Element | Element[], options: { y?: number; stagg
   return gsap.fromTo(elements, { opacity: 0.6, y: options.y ?? 6 }, {
     opacity: 1,
     y: 0,
-    duration: 0.24,
+    duration: 0.28,
     ease: "power2.out",
     stagger: options.stagger ?? 0,
     clearProps: "opacity,transform",

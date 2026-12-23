@@ -1,3 +1,4 @@
+import { AccountSettings, ConfirmDeletion } from "./AccountView";
 import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { scanDate } from "./ScanHistory";
@@ -26,7 +27,9 @@ const modes = [
   ["full", "Full Disk Access", "Include personal folders that macOS lets SpaceGlance read."],
 ] as const;
 
-export default function ScanAccess({ first, onClose, onSave, unavailable, history, updateHistory }: {
+export default function ScanAccess({ locked, scope, first, onClose, onSave, unavailable, history, updateHistory }: {
+  locked: boolean;
+  scope: string;
   history: HistoryStatus | null;
   updateHistory: (access: Access, enabled: boolean | undefined, clear: boolean) => Promise<void>;
   unavailable: string[];
@@ -41,6 +44,7 @@ export default function ScanAccess({ first, onClose, onSave, unavailable, histor
   const [retry, setRetry] = useState(unavailable);
   const [remember, setRemember] = useState<boolean>();
   const [remove, setRemove] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState("");
@@ -76,6 +80,17 @@ export default function ScanAccess({ first, onClose, onSave, unavailable, histor
     onSave(access);
   }
 
+  if (deleting) return <ConfirmDeletion cancel={() => {
+    setDeleting(false);
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".delete-account")?.focus());
+  }}/>;
+  if (locked) return (
+    <Sheet title="Settings" closeLabel="Done" onClose={onClose}>
+      <p>{scope} · Read-only</p>
+      <p>Scan access and history are locked until the current operation finishes.</p>
+      <AccountSettings disabled={false}/>
+    </Sheet>
+  );
   if (confirmClear && clear) return (
     <Sheet key="confirm" title="Delete saved scan?" closeLabel="Cancel"
       onClose={() => { if (!waiting) setConfirmClear(false); }}
@@ -85,10 +100,11 @@ export default function ScanAccess({ first, onClose, onSave, unavailable, histor
     </Sheet>
   );
   return (
-    <Sheet className="access-sheet" title={first ? "What should Scan Mac include?" : "Settings · Scan Mac"}
+    <Sheet className="access-sheet" title={first ? "What should Scan Mac include?" : "Settings"}
       closeLabel="Cancel" onClose={() => { if (!waiting) onClose(); }}
       action={<button className="primary" disabled={waiting || (mode === "custom" && !folders.length)}
         onClick={save}>{first ? "Save and Scan" : "Save"}</button>}>
+      {!first && <AccountSettings onDelete={() => setDeleting(true)} disabled={waiting}/>}
       <fieldset className="access-options" disabled={waiting}>
         <legend className="sr-only">Scan Mac access</legend>
         {modes.map(([id, name, detail]) => (
@@ -136,7 +152,7 @@ export default function ScanAccess({ first, onClose, onSave, unavailable, histor
       </fieldset>}
       {error && <p role="alert" className="warning">{error}</p>}
       <small className="scope-note">macOS controls permissions.{" "}
-        {first ? "Edit this later in Settings." : "Changing scope clears Mac results after any running scan finishes."}
+        {first ? "Edit this later in Settings." : "Changing scope clears current Mac results."}
       </small>
     </Sheet>
   );

@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "version:bump": "node scripts/bump-version.mjs",
     "release:app-store": "node scripts/build-app-store.mjs",
-    "release:local": "npm run version:bump && tauri build"
+    "release:direct": "node scripts/build-app-store.mjs --direct",
+    "release:local": "node scripts/build-app-store.mjs --local"
   },
   "dependencies": {
     "@gsap/react": "2.1.2",

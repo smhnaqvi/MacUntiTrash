@@ -116,12 +116,14 @@ impl StartupDisk {
 
 // Paths are borrowed only for this visit. Hard links count as separate directory entries.
 pub enum Visit<'a> {
+    Scope(&'a Path),
     Folder(&'a Path),
     Entry(&'a Path), // containing directory, including entries we cannot read
     Skipped,
     FileAllocation {
         bytes: u64,
         shared: Option<Key>,
+        startup: bool,
     },
     Locations {
         folder: &'a Path,
@@ -132,7 +134,7 @@ pub enum Visit<'a> {
 
 #[cfg(test)]
 fn measure(path: &Path, cancel: &AtomicBool) -> Result<Measure, String> {
-    measure_in_scope(path, cancel, None, &mut |_| {}, None, None)
+    measure_in_scope(path, cancel, None, &mut |_| {}, None, None, false)
 }
 
 fn measure_for_transfer(
@@ -144,10 +146,10 @@ fn measure_for_transfer(
     };
     let before = stamp(&local(path)?);
     let cancel = AtomicBool::new(false);
-    let observed = measure_in_scope(path, &cancel, None, report, None, None)?;
+    let observed = measure_in_scope(path, &cancel, None, report, None, None, false)?;
     // Compare another summary rather than keeping metadata for every entry.
     // The final root check also catches changes after its second listing.
-    if measure_in_scope(path, &cancel, None, report, None, None)? != observed
+    if measure_in_scope(path, &cancel, None, report, None, None, false)? != observed
         || stamp(&local(path)?) != before
     {
         return Err("Changed during review. Scan again before moving.".into());
@@ -162,6 +164,7 @@ fn measure_in_scope(
     report: &mut dyn FnMut(Visit<'_>),
     mut types: Option<(&mut FileIndex, bool)>,
     mut builder: Option<&mut catalog::Builder>,
+    report_allocations: bool,
 ) -> Result<Measure, String> {
     let mut result = Measure::default();
     let mut digest = DefaultHasher::new();
@@ -295,10 +298,11 @@ fn measure_in_scope(
             }
             if m.nlink() == 1 || result.shared.insert(key(&m), bytes).is_none() {
                 result.bytes += bytes;
-                if startup.is_some() {
+                if report_allocations {
                     report(Visit::FileAllocation {
                         bytes,
                         shared: (m.nlink() > 1).then(|| key(&m)),
+                        startup: startup.is_some(),
                     });
                 }
             }
@@ -376,6 +380,7 @@ pub struct View {
     unavailable_roots: Vec<PathBuf>,
     pub startup_scan: Option<Value>,
     pub saved_at: Option<u64>,
+    pub captured_at: Option<u64>,
     file_types: Option<Vec<Category>>,
 }
 fn protected(path: &Path) -> bool {
@@ -485,8 +490,18 @@ impl View {
             unavailable_roots: Vec::new(),
             startup_scan: None,
             saved_at: None,
+            captured_at: None,
             file_types: None,
         })
+    }
+    // Only a completed live measurement gets a new timestamp. Index loads
+    // and saved snapshots also use new(), but may describe much older data.
+    fn finish_scan(mut self) -> Self {
+        self.captured_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|elapsed| elapsed.as_millis() as u64);
+        self
     }
     fn add(
         &mut self,
@@ -495,7 +510,7 @@ impl View {
         cancel: &AtomicBool,
         allowed: bool,
     ) -> Result<(), String> {
-        self.add_in_scope(path, kind, cancel, allowed, None, &mut |_| {}, None, None)
+        self.add_in_scope(path, kind, cancel, allowed, None, &mut |_| {}, None, None, false)
     }
 
     fn add_in_scope(
@@ -508,6 +523,7 @@ impl View {
         report: &mut dyn FnMut(Visit<'_>),
         index: Option<&mut FileIndex>,
         builder: Option<&mut catalog::Builder>,
+        report_allocations: bool,
     ) -> Result<(), String> {
         let m = local(&path)?;
         let size = measure_in_scope(
@@ -517,6 +533,7 @@ impl View {
             report,
             index.map(|index| (index, kind == Kind::Package)),
             builder,
+            report_allocations,
         )?;
         self.skipped += size.skipped;
         self.omitted
@@ -582,6 +599,7 @@ impl View {
         let protected =
             protected(folder) || folder.components().any(|c| c.as_os_str() == "Library");
         view.access = access;
+        report(Visit::Scope(folder));
         report(Visit::Folder(folder));
         let startup_root = startup.is_some() && folder == root;
         // A scoped overview starts at the selected roots. Never enumerate their siblings.
@@ -667,6 +685,9 @@ impl View {
                 continue;
             };
             let allowed = startup.is_none() && !protected && !self::protected(&path);
+            if scoped_root {
+                report(Visit::Scope(&path));
+            }
             if view
                 .add_in_scope(
                     path.clone(),
@@ -677,6 +698,7 @@ impl View {
                     report,
                     Some(&mut index),
                     builder.as_mut(),
+                    true,
                 )
                 .is_err()
             {
@@ -699,7 +721,7 @@ impl View {
             view.note = "Folder index unavailable. Opening a folder may require scanning it again.".into();
         }
         view.file_types = Some(index.finish());
-        Ok(view)
+        Ok(view.finish_scan())
     }
     #[cfg(test)]
     pub fn navigate(&self, path: &Path, cancel: &AtomicBool) -> Result<Self, String> {
@@ -875,7 +897,7 @@ impl View {
         if cancel.load(Ordering::Relaxed) {
             return Err("Scan stopped.".into());
         }
-        Ok(view)
+        Ok(view.finish_scan())
     }
     pub fn same_application(&self) -> bool {
         self.app_id.as_ref().is_some_and(|id| {

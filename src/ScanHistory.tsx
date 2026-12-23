@@ -36,7 +36,7 @@ export function LastScan({ status, busy, onRestore, onScan }: {
     -Math.floor(minutes / (minutes < 60 ? 1 : minutes < 1440 ? 60 : 1440)),
     minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day",
   );
-  return <section className="last-scan" aria-label="Last Mac Scan">
+  return <section className="last-scan status-bar" aria-label="Last Mac Scan">
     <div className="row-copy">
       {last ? <>
         <span title={ago}>Last saved scan　·　{scanDate(last.stamp)}</span>
@@ -45,7 +45,7 @@ export function LastScan({ status, busy, onRestore, onScan }: {
       </> : <small className="warning">Saved scan unavailable. Scan again to update it.</small>}
     </div>
     <div className="last-actions">
-      {last && <button className="primary" disabled={busy} onClick={onRestore}>View Last Scan <span aria-hidden="true">›</span></button>}
+      {last && <button className="tertiary" disabled={busy} onClick={onRestore}>View Last Scan <span aria-hidden="true">›</span></button>}
       {!last && <button disabled={busy} onClick={onScan}>Scan Again</button>}
     </div>
   </section>;

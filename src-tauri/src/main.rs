@@ -1,3 +1,4 @@
+mod auth;
 mod engine;
 mod history;
 mod navigation;
@@ -16,7 +17,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, MenuItemKind};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 use trash::macos::{DeleteMethod, TrashContextExtMacos};
 
 #[derive(Default)]
@@ -24,6 +25,8 @@ struct State {
     view: Mutex<(u64, Option<View>)>,
     navigation: Mutex<Navigation>,
     active: Mutex<Option<(String, Arc<AtomicBool>)>>,
+    confirming_exit: AtomicBool,
+    exiting: AtomicBool,
 }
 impl State {
     fn lock(&self) -> Result<MutexGuard<'_, (u64, Option<View>)>, String> {
@@ -127,6 +130,9 @@ fn output_with_page(view: &mut View, session:u64, page:&engine::PageRequest) -> 
     if let Some(summary) = &view.startup_scan {
         output["scanSummary"] = summary.clone();
     }
+    if let Some(stamp) = view.captured_at {
+        output["capturedAt"] = json!(stamp);
+    }
     if view.app_id.is_none() {
         let volume = view
             .volume_snapshot
@@ -142,15 +148,78 @@ struct ScanActivity {
     skipped: u64,
     allocated: u64,
     shared_files: HashSet<(u64, u64)>,
+    measured: u64,
+    scope: PathBuf,
+    groups: Vec<ScanGroup>,
     handled: usize,
     locations: Option<usize>,
 }
+
+struct ScanGroup {
+    path: PathBuf,
+    start: u64,
+    project: bool,
+}
+
+#[derive(serde::Serialize)]
+struct GroupProgress<'a> {
+    path: &'a Path,
+    allocated: u64,
+}
+
 impl ScanActivity {
+    fn leave_groups(&mut self, folder: &Path) {
+        while self.groups.last().is_some_and(|group| !folder.starts_with(&group.path)) {
+            self.groups.pop();
+        }
+    }
+
+    fn open_folder(&mut self, folder: &Path) {
+        self.leave_groups(folder);
+        if folder == Path::new("/") || !folder.starts_with(&self.scope) || folder.to_str().is_none()
+            || self.groups.last().is_some_and(|group| group.path == folder)
+        {
+            return;
+        }
+        let parent = folder.parent().filter(|parent| parent.starts_with(&self.scope));
+        let project = parent
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("Projects"));
+        if !project && self.groups.last().is_some_and(|group| group.project) {
+            return;
+        }
+        let user_branch = parent.and_then(Path::parent) == Some(Path::new("/Users"));
+        let application = folder.starts_with("/Applications")
+            && folder.extension().and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("app"));
+        if self.groups.is_empty() || project || user_branch || application {
+            // The walk visits each subtree contiguously. Its starting counter
+            // also lets an outer group resume with its own total after a child.
+            self.groups.push(ScanGroup { path: folder.to_owned(), start: self.measured, project });
+        }
+    }
+
+    fn group(&self) -> Option<GroupProgress<'_>> {
+        self.groups.last().map(|group| GroupProgress {
+            path: &group.path,
+            allocated: self.measured - group.start,
+        })
+    }
+
     fn observe<'a>(&mut self, visit: Visit<'a>) -> Option<&'a Path> {
         match visit {
-            Visit::Folder(folder) if folder == Path::new("/") => None,
-            Visit::Folder(folder) => Some(folder),
+            Visit::Scope(folder) => {
+                self.scope = folder.to_owned();
+                self.groups.clear();
+                None
+            }
+            Visit::Folder(folder) => {
+                self.open_folder(folder);
+                (folder != Path::new("/")).then_some(folder)
+            }
             Visit::Entry(folder) => {
+                self.leave_groups(folder);
                 self.examined += 1;
                 Some(folder)
             }
@@ -158,9 +227,12 @@ impl ScanActivity {
                 self.skipped += 1;
                 None
             }
-            Visit::FileAllocation { bytes, shared } => {
+            Visit::FileAllocation { bytes, shared, startup } => {
                 if shared.is_none_or(|key| self.shared_files.insert(key)) {
-                    self.allocated += bytes;
+                    self.measured += bytes;
+                    if startup {
+                        self.allocated += bytes;
+                    }
                 }
                 None
             }
@@ -169,6 +241,7 @@ impl ScanActivity {
                 handled,
                 total,
             } => {
+                self.leave_groups(folder);
                 self.handled = handled;
                 self.locations = Some(total);
                 Some(folder)
@@ -217,6 +290,12 @@ async fn choose_scan_folders(app: AppHandle) -> Result<Option<Vec<PathBuf>>, Str
     .map_err(|e| e.to_string())?
 }
 
+// Match View::review_failure: application reviews recheck the bundle,
+// while a failed file may be from a different folder in the same review.
+fn retry_scope<'a>(item: Option<&'a Path>, app_root: Option<&'a Path>) -> Option<&'a Path> {
+    app_root.or_else(|| item.and_then(Path::parent))
+}
+
 #[tauri::command]
 async fn run_scan(
     app: AppHandle,
@@ -229,13 +308,15 @@ async fn run_scan(
     folders: Option<Vec<PathBuf>>,
 ) -> Result<Option<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        auth::require()?;
+        let generation = auth::generation();
         let trace_id = request.parse().unwrap_or_default();
         navigation_trace("run_scan", trace_id, 0, 0, 0);
         let state = app.state::<State>();
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut active = state.active.lock().unwrap();
-            if active.is_some() {
+            if active.is_some() || state.exiting.load(Ordering::Acquire) {
                 return Err("Another scan is in progress.".into());
             }
             *active = Some((request.clone(), cancel.clone()));
@@ -277,13 +358,24 @@ async fn run_scan(
                 }
                 _ => None,
             };
+            if generation != auth::generation() || cancel.load(Ordering::Acquire) {
+                return Err("Scan stopped.".into());
+            }
+            auth::require()?;
             let startup_scan = mode == "mac"
                 || (mode == "refresh" && checked(&mut slot, session)?.folder == Path::new("/"));
             let started = Instant::now();
             let volume = startup_scan.then(|| volume_snapshot(Path::new("/")));
+            let scope = selected.as_deref().or_else(|| match mode.as_str() {
+                "refresh" => slot.1.as_ref().map(|view| view.folder.as_path()),
+                "retry" => slot.1.as_ref().and_then(|view| {
+                    retry_scope(path.as_deref(), view.app_id.as_ref().map(|_| view.root.as_path()))
+                }),
+                _ => None,
+            });
             let _ = app.emit(
                 "scan-started",
-                json!({"request": request, "volume": volume}),
+                json!({"request": request, "volume": volume, "scope": scope}),
             );
             let mut activity = ScanActivity::default();
             let mut directories = 0;
@@ -304,6 +396,7 @@ async fn run_scan(
                             "request": request, "path": folder.to_string_lossy(),
                             "examined": activity.examined, "skipped": activity.skipped,
                             "allocated": activity.allocated, "handled": activity.handled, "locations": activity.locations,
+                            "group": activity.group(),
                         }),
                     );
                 }
@@ -351,10 +444,10 @@ async fn run_scan(
             if cancel.load(Ordering::Relaxed) {
                 return Err("Scan stopped.".into());
             }
+            auth::require()?;
             if startup_scan {
                 view.startup_scan = Some(json!({
-                    "completedAt": std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+                    "completedAt": view.captured_at,
                     "examined": activity.examined, "seconds": started.elapsed().as_secs(),
                     "allocated": activity.allocated, "locations": activity.locations,
                 }));
@@ -559,6 +652,7 @@ async fn reveal_in_finder(
             return Err("Choose a displayed item from the current scan.".into());
         }
     }
+    auth::require()?;
     let mut finder = Command::new("/usr/bin/open");
     if path != Path::new("/") {
         finder.arg("-R");
@@ -591,7 +685,10 @@ async fn trash_paths(app: AppHandle, session: u64, paths: Vec<PathBuf>) -> Resul
         state.navigation.lock().unwrap().invalidate();
         let mut context = trash::TrashContext::new();
         context.set_delete_method(DeleteMethod::NsFileManager);
-        let receipt = view.transfer(paths, |p| context.delete(p).map_err(|e| e.to_string()))?;
+        let receipt = view.transfer(paths, |p| {
+            auth::require()?;
+            context.delete(p).map_err(|e| e.to_string())
+        })?;
         view.volume_snapshot = None;
         slot.0 += 1;
         let session = slot.0;
@@ -607,6 +704,71 @@ extern "C" {
     fn sg_app_icon(path: *const libc::c_char, out: *mut libc::c_char, capacity: usize) -> bool;
 }
 
+impl State {
+    // Called only after an explicit confirmation. Check ownership and block
+    // new scans under the same lock used to claim the native scan slot.
+    fn accept_scan_exit(&self, original: &Arc<AtomicBool>) -> bool {
+        let active = self.active.lock().unwrap();
+        if let Some((_, current)) = active.as_ref() {
+            if !Arc::ptr_eq(current, original) {
+                return false;
+            }
+            current.store(true, Ordering::Relaxed);
+        }
+        self.exiting.store(true, Ordering::Release);
+        true
+    }
+}
+
+// Closing the single main window also exits the app. Keep the scan running
+// unless the user explicitly accepts, and never stop a newer operation.
+fn confirm_scan_exit(app: &AppHandle, closing: bool) -> bool {
+    let state = app.state::<State>();
+    let Some((_, cancel)) = state.active.lock().unwrap().clone() else {
+        return false;
+    };
+    if state.confirming_exit.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    let action = if closing { "Stop and Close" } else { "Stop and Quit" };
+    let handle = app.clone();
+    app.dialog()
+        .message("The current scan will stop and its progress will be lost. Your files won’t change.")
+        .title(if closing { "Close SpaceGlance?" } else { "Quit SpaceGlance?" })
+        // A dismissed dialog maps to the last custom button. Both Return
+        // (the first button) and Cancel must leave the scan untouched.
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            "Keep Scanning".into(),
+            action.into(),
+            "Cancel".into(),
+        ))
+        .show_with_result(move |answer| {
+            let state = handle.state::<State>();
+            state.confirming_exit.store(false, Ordering::Release);
+            if matches!(answer, MessageDialogResult::Custom(label) if label == action) {
+                if state.accept_scan_exit(&cancel) {
+                    handle.exit(0);
+                } else {
+                    // The old confirmation cannot authorize cancelling a new scan.
+                    confirm_scan_exit(&handle, closing);
+                }
+            }
+        });
+    true
+}
+
+fn guard_commands(
+    dispatch: impl Fn(tauri::ipc::Invoke) -> bool,
+) -> impl Fn(tauri::ipc::Invoke) -> bool {
+    move |invoke| {
+        if invoke.message.webview_ref().label() != "main" || !auth::permitted(invoke.message.command()) {
+            invoke.resolver.reject("Sign in to SpaceGlance.");
+            return true;
+        }
+        dispatch(invoke)
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -616,6 +778,12 @@ fn main() {
             if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
                 let about =
                     MenuItem::with_id(app, "about", "About SpaceGlance", true, None::<&str>)?;
+                // The macOS default Quit item calls terminate: directly, bypassing
+                // Tauri's close request. Route its shortcut through the same guard.
+                application.remove_at(application.items()?.len() - 1)?;
+                application.append(&MenuItem::with_id(
+                    app, "quit", "Quit SpaceGlance", true, Some("CmdOrCtrl+Q"),
+                )?)?;
                 application.remove_at(0)?;
                 application.prepend(&about)?;
                 application.insert(
@@ -631,16 +799,28 @@ fn main() {
             }
             Ok(menu)
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if confirm_scan_exit(window.app_handle(), true) {
+                    api.prevent_close();
+                }
+            }
+        })
         .on_menu_event(|app, event| {
             if event.id() == "scan-settings" {
                 let _ = app.emit("scan-settings", ());
+            } else if event.id() == "quit" {
+                if !confirm_scan_exit(app, false) {
+                    app.exit(0);
+                }
             } else if event.id() == "about" {
                 // SAFETY: AppKit requires the main thread.
                 let _ = app.run_on_main_thread(|| unsafe { sg_show_about() });
             }
         })
         .manage(State::default())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(guard_commands(tauri::generate_handler![
+            auth::account,
             startup_volume,
             history::scan_history,
             history::save_scan,
@@ -656,14 +836,51 @@ fn main() {
             reveal_in_finder,
             selection_bytes,
             trash_paths
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running SpaceGlance");
+        ]))
+        .build(tauri::generate_context!())
+        .expect("error building SpaceGlance")
+        .run(|_, event| {
+            if let tauri::RunEvent::Opened { urls } = event {
+                for url in urls { auth::open_url(&url); }
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recheck_uses_the_failed_items_parent_or_application_root() {
+        let item = Path::new("/Fixture/Other/failed.txt");
+        assert_eq!(retry_scope(Some(item), None), Some(Path::new("/Fixture/Other")));
+        let app = Path::new("/Fixture/Studio.app");
+        assert_eq!(retry_scope(Some(item), Some(app)), Some(app));
+        assert_eq!(retry_scope(None, None), None);
+    }
+
+    #[test]
+    fn confirmed_exit_only_stops_the_original_scan() {
+        let original = Arc::new(AtomicBool::new(false));
+        let state = State::default();
+        let newer = Arc::new(AtomicBool::new(false));
+        *state.active.lock().unwrap() = Some(("new".into(), newer.clone()));
+        assert!(!state.accept_scan_exit(&original));
+        assert!(!newer.load(Ordering::Relaxed));
+        assert!(!state.exiting.load(Ordering::Acquire));
+        assert!(state.accept_scan_exit(&newer));
+        assert!(newer.load(Ordering::Relaxed));
+        assert!(state.exiting.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn confirmed_exit_after_completion_needs_no_cancellation() {
+        let original = Arc::new(AtomicBool::new(false));
+        let state = State::default();
+        assert!(state.accept_scan_exit(&original));
+        assert!(state.exiting.load(Ordering::Acquire));
+        assert!(!original.load(Ordering::Relaxed));
+    }
+
     #[test]
     fn old_session_cannot_access_new_results() {
         let mut state = (7, None);

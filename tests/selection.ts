@@ -18,6 +18,7 @@ let accept: (bytes: number) => void;
 let reject: (error: Error) => void;
 let cancelPicker: () => void;
 let outstanding = 0;
+let expectReceipt = false;
 const unexpected: string[] = [];
 mockIPC(async (cmd, payload) => {
   const args = payload as { mode: string; session: number; paths: string[] };
@@ -26,6 +27,13 @@ mockIPC(async (cmd, payload) => {
   if (cmd === "run_scan" && args.mode === "folder") return view;
   if (cmd === "run_scan" && args.mode === "app")
     return new Promise<null>((resolve) => { cancelPicker = () => resolve(null); });
+  if (cmd === "trash_paths" && expectReceipt && args.paths.join() === "/Fixture/A") {
+    expectReceipt = false;
+    return {
+      view: { ...view, session: 12, rows: [view.rows[1]] },
+      receipt: { count: 1, bytes: 8192, results: [{ path: "/Fixture/A", bytes: 8192, error: null, inPlace: false }] },
+    };
+  }
   if (cmd === "selection_bytes" && args.session === view.session) {
     requests.push(args.paths);
     if (++outstanding > 1) unexpected.push("parallel validation");
@@ -108,6 +116,22 @@ async function run() {
   assert(!requests[7].length && review.disabled, "Clear must validate the empty set");
   accept(0);
   await until(() => !outstanding && !find("input:checked"), "Selection survived Clear");
+  a.click();
+  await until(() => outstanding === 1, "Receipt fixture not validated");
+  accept(8192);
+  await until(() => !review.disabled, "Receipt fixture review unavailable");
+  review.click();
+  await until(() => find("dialog .danger"), "Missing review action");
+  expectReceipt = true;
+  find("dialog .danger")!.click();
+  await until(() => find(".receipt-summary button"), "Missing recovery help");
+  const help = find(".receipt-summary button")!;
+  help.click();
+  await until(() => find("dialog .original-paths"), "Missing original paths");
+  assert(find("dialog .path")?.textContent === "/Fixture/A" && find("dialog")?.textContent?.includes("Put Back")
+    && find("dialog")?.textContent?.includes("drag") && !find("dialog .danger"), "Incomplete Finder instructions");
+  find("dialog .actions button")!.click();
+  await until(() => document.activeElement === help, "Recovery help lost focus");
   assert(!unexpected.length, unexpected.join());
   assert(focusRestored, "Cancel lost Review an App focus");
 }

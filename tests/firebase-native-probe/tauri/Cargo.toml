@@ -1,0 +1,14 @@
+[package]
+name = "spaceglance-firebase-tauri-probe"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+serde_json = "1"
+tauri = "2"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

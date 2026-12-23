@@ -73,6 +73,7 @@ fn evicted_folder_requires_explicit_reload_and_warm_reentry_does_not_walk() {
     let first = root.join("folder-00");
     let last = root.join("folder-13");
     let mut current = View::browse(root, root, &ACTIVE).unwrap();
+    let captured_at = current.captured_at.expect("live scan completion");
     let mut nav = Navigation::default();
     let mut id = 0;
     for index in 0..14 {
@@ -83,6 +84,7 @@ fn evicted_folder_requires_explicit_reload_and_warm_reentry_does_not_walk() {
         id += 1;
         let trace = visit_cached_or_new(&mut nav, &mut current, root, id);
         assert_eq!((trace.folders, trace.entries), (0, 0));
+        assert_eq!(current.captured_at, Some(captured_at));
     }
 
     id += 1;

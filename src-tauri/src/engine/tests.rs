@@ -84,7 +84,7 @@ fn scan_counts_entries_including_hard_links_and_skipped_locations() {
     let view = View::browse_with_progress(&dir, &dir, &ACTIVE, &mut |visit| match visit {
         Visit::Entry(_) => examined += 1,
         Visit::Skipped => skipped += 1,
-        Visit::Folder(_) | Visit::FileAllocation { .. } | Visit::Locations { .. } => (),
+        Visit::Scope(_) | Visit::Folder(_) | Visit::FileAllocation { .. } | Visit::Locations { .. } => (),
     })
     .unwrap();
     assert_eq!((examined, skipped), (5, 2));
@@ -126,6 +126,112 @@ fn startup_allocation_counts_allocated_blocks_once_across_rows() {
     assert_eq!(activity.shared_files.len(), 1);
     assert!(activity.locations.is_none()); // Scoped drill-in has no startup queue.
     assert!(view.entries.values().all(|e| !e.selectable));
+}
+
+#[test]
+fn live_folder_groups_count_blocks_in_walk_order_and_resume_the_outer_total() {
+    let f = Fixture::new();
+    let scope = f.0.join("grouped");
+    let projects = scope.join("pRoJeCtS");
+    let first = projects.join("Zeta");
+    let second = projects.join("Alpha");
+    fs::create_dir_all(first.join("src/features")).unwrap();
+    fs::create_dir_all(second.join("assets")).unwrap();
+    let top = scope.join("00-top-file");
+    let shared = first.join("src/features/shared");
+    let second_only = second.join("assets/private");
+    let sparse = second.join("assets/sparse");
+    fs::write(&top, vec![1; 8192]).unwrap();
+    fs::write(&shared, vec![2; 16384]).unwrap();
+    fs::write(&second_only, vec![3; 4096]).unwrap();
+    fs::hard_link(&shared, second.join("assets/alias")).unwrap();
+    symlink(&shared, second.join("assets/link")).unwrap();
+    fs::write(second.join("assets/offline.icloud"), b"unavailable").unwrap();
+    fs::File::create(&sparse).unwrap().set_len(1024 * 1024).unwrap();
+    fs::write(scope.join("zz-after"), b"after").unwrap();
+    let blocks = |path: &Path| fs::metadata(path).unwrap().blocks() * 512;
+    let first_bytes = blocks(&shared);
+    let second_bytes = blocks(&sparse) + blocks(&second_only);
+    let mut activity = crate::ScanActivity::default();
+    let mut samples = Vec::new();
+    View::browse_with_progress(&scope, &scope, &ACTIVE, &mut |visit| {
+        let directory = matches!(visit, Visit::Folder(_));
+        let entry = matches!(visit, Visit::Entry(_));
+        let observed = activity.observe(visit).map(Path::to_owned);
+        if let Some(group) = activity.group() {
+            samples.push((directory, entry, observed, group.path.to_owned(), group.allocated));
+        }
+    })
+    .unwrap();
+    assert!(samples.iter().any(|(opened, _, observed, group, bytes)|
+        *opened && observed.as_deref() == Some(first.join("src/features").as_path()) &&
+        group == &first && *bytes == 0));
+    assert!(samples.iter().any(|(opened, _, observed, group, bytes)|
+        *opened && observed.as_deref() == Some(second.as_path()) && group == &second && *bytes == 0));
+    for (group, measured) in [(&first, first_bytes), (&second, second_bytes)] {
+        assert_eq!(
+            samples.iter().filter(|sample| &sample.3 == group).map(|sample| sample.4).max(),
+            Some(measured),
+        );
+    }
+    assert!(samples.iter().any(|(_, entry, observed, group, bytes)|
+        *entry && observed.as_deref() == Some(scope.as_path()) && group == &scope &&
+        *bytes == blocks(&top) + first_bytes + second_bytes));
+    assert_eq!(activity.allocated, 0); // Independent folder scans retain the legacy metric.
+    assert_eq!(activity.skipped, 2);
+}
+
+#[test]
+fn live_group_paths_are_opened_branches_inside_the_traversal_scope() {
+    let mut activity = crate::ScanActivity::default();
+    let root = Path::new("/");
+    let selected = Path::new("/Users/example/Projects/nabshop/src");
+    activity.observe(Visit::Scope(selected));
+    activity.observe(Visit::Folder(selected));
+    activity.observe(Visit::Folder(&selected.join("features")));
+    assert_eq!(activity.group().unwrap().path, selected);
+
+    activity.observe(Visit::Scope(root));
+    activity.observe(Visit::Entry(root));
+    activity.observe(Visit::FileAllocation { bytes: 4096, shared: None, startup: true });
+    assert!(activity.group().is_none());
+    for folder in ["/Users", "/Users/example", "/Users/example/Documents"] {
+        activity.observe(Visit::Folder(Path::new(folder)));
+    }
+    let group = activity.group().unwrap();
+    assert_eq!(group.path, Path::new("/Users/example/Documents"));
+    assert_eq!(group.allocated, 0); // A top-level file wasn't measured under Documents.
+    activity.observe(Visit::Entry(root));
+    assert!(activity.group().is_none());
+    for folder in ["/Applications", "/Applications/Utilities", "/Applications/Utilities/Clock.app"] {
+        activity.observe(Visit::Folder(Path::new(folder)));
+    }
+    assert_eq!(activity.group().unwrap().path, Path::new("/Applications/Utilities/Clock.app"));
+}
+
+#[test]
+fn live_group_prefers_nested_projects_and_resumes_the_outer_project() {
+    let mut activity = crate::ScanActivity::default();
+    let root = Path::new("/Demo");
+    let archive = root.join("Projects/Archive");
+    let project = archive.join("Projects/nabshop");
+    activity.observe(Visit::Scope(root));
+    for folder in [root, &root.join("Projects"), &archive] {
+        activity.observe(Visit::Folder(folder));
+    }
+    activity.observe(Visit::FileAllocation { bytes: 4096, shared: None, startup: false });
+    for folder in [&archive.join("Projects"), &project, &project.join("src")] {
+        activity.observe(Visit::Folder(folder));
+    }
+    activity.observe(Visit::FileAllocation { bytes: 8192, shared: None, startup: false });
+    let group = activity.group().unwrap();
+    assert_eq!(group.path, project.as_path());
+    assert_eq!(group.allocated, 8192);
+
+    activity.observe(Visit::Entry(&archive));
+    let group = activity.group().unwrap();
+    assert_eq!(group.path, archive.as_path());
+    assert_eq!(group.allocated, 12288);
 }
 
 #[test]
@@ -902,6 +1008,46 @@ fn startup_pages_preserve_sort_focus_map_and_read_only_scope() {
     assert_eq!(last["rows"].as_array().unwrap().len(), 15);
     assert_eq!(get(json!({"others":true}))["rows"][0]["name"], "item-006");
     assert!(view.selection(&[top.join("item-214")]).is_err());
+
+    // Exactly one of the first six remains on the boundary. All other
+    // positive rows except the largest are below 0.1% of the 1,000,000 total.
+    for (i, entry) in view.entries.values_mut().enumerate() {
+        entry.size.bytes = match i {
+            0 => 998_788,
+            1 => 1_000,
+            2 => 0,
+            _ => 1,
+        };
+    }
+    let get = |args| view.listing(&serde_json::from_value(args).unwrap());
+    let main = get(json!({}));
+    assert_eq!(main["paging"]["count"], 215);
+    assert_eq!(main["paging"]["total"], 1_000_000);
+    assert_eq!(main["paging"]["visibleCount"], 3);
+    assert_eq!(main["paging"]["leading"].as_array().unwrap().len(), 2);
+    assert_eq!(main["rows"][2]["bytes"], 0);
+    assert_eq!(get(json!({"ascending":true}))["rows"][0]["bytes"], 0);
+    assert_eq!(get(json!({"others":true,"page":2}))["rows"].as_array().unwrap().len(), 12);
+    for ascending in [false, true] {
+        let opened = get(json!({"ascending":ascending,"focus":top.join("item-214")}));
+        assert_eq!(opened["paging"]["visibleCount"], 4);
+        assert_eq!(opened["rows"][if ascending { 1usize } else { 2usize }]["name"], "item-214");
+    }
+
+    // In ascending order a retained small row shifts every page boundary.
+    for (i, entry) in view.entries.values_mut().enumerate() {
+        entry.size.bytes = if i < 201 { 1000 } else { 1 };
+    }
+    let get = |args| view.listing(&serde_json::from_value(args).unwrap());
+    let revealed = top.join("item-214");
+    let second = get(json!({"ascending":true,"revealed":revealed,"page":1}));
+    assert_eq!(second["paging"]["visibleCount"], 202);
+    assert_eq!(second["rows"][0]["name"], "item-099");
+    let regular = get(json!({"ascending":true,"revealed":revealed,"focus":top.join("item-000")}));
+    assert_eq!(regular["rows"][0]["name"], "item-214");
+    let replaced = get(json!({"ascending":true,"revealed":revealed,"focus":top.join("item-213")}));
+    assert_eq!(replaced["paging"]["visibleCount"], 202);
+    assert_eq!(replaced["rows"][0]["name"], "item-213");
 }
 
 #[test]
@@ -934,6 +1080,7 @@ fn missing_index_keeps_warm_parent_and_unchanged_refresh_preserves_parent_lookup
     nav.activate(&mut current, &child, 2, &[], None).unwrap();
     assert!(matches!(nav.begin(&current, &parent, 3, false, None).unwrap(), Preparation::Cached));
     nav.activate(&mut current, &parent, 3, &[], None).unwrap();
+    assert_eq!(current.captured_at, None, "indexed parent has no known completion time");
     assert!(matches!(nav.begin(&current, &child, 4, false, None).unwrap(), Preparation::Cached));
 }
 
@@ -1012,6 +1159,7 @@ fn last_scan_reopens_without_touching_missing_folders() {
     let mut view = history.restore(access.clone()).unwrap();
     assert_eq!(view.volume_snapshot.as_ref().unwrap()["total"], 12345);
     assert!(view.saved_at.is_some());
+    assert_eq!(view.captured_at, None);
     assert!(view.known_type_item(&item));
     assert!(!view.saved_item_matches(&item));
     view.check_destination(&top).unwrap();

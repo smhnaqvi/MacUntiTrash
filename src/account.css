@@ -1,0 +1,64 @@
+.login {
+  min-height: 100%; height: 100%; overflow: auto; display: flex;
+  align-items: center; justify-content: center; padding: 16px;
+  text-align: center; color: var(--ink); background: var(--bg);
+}
+.login-inner { width: min(350px,100%); margin: auto; }
+.login-icon { display: block; margin: 0 auto 9px; }
+.login h1 { font-size: 26px; letter-spacing: -.035em; text-wrap: balance; }
+.login-intro { margin: 8px auto 23px; font-size: 15px; max-width: 320px; text-wrap: balance; }
+.providers { display: grid; gap: 10px; }
+.providers button {
+  position: relative; min-height: 46px; padding-inline: 44px;
+  border-radius: var(--action-radius); font-size: 15px; font-weight: 550;
+}
+.providers .apple { background: #000; color: #fff; border-color: #000; }
+.providers .apple:enabled:hover { background: #262626; }
+.providers .google { background: #fff; color: #1f1f1f; border-color: #747775; }
+.providers .google:enabled:hover { background: #edf3fc; }
+.providers button:disabled { opacity: .63; }
+.providers img, .providers span { position: absolute; left: 17px; width: 19px; font: 21px system-ui; }
+.login-status {
+  min-height: 36px; color: var(--muted); display: flex; align-items: center;
+  justify-content: center; flex-wrap: wrap; align-content: center; column-gap: 5px;
+}
+.login-status[data-error="true"] { color: var(--warn); }
+.login .flat { color: var(--link); padding: 4px 6px; min-height: 28px; }
+.login .flat:enabled:hover { background: var(--select); }
+.login-links { display: flex; gap: 8px; justify-content: center; margin-top: 6px; }
+.account-controls {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 0; margin-block: 4px; border: 0;
+}
+.account-controls legend { font-weight: var(--action-weight); margin-bottom: 6px; }
+.account-controls p { margin-right: auto; }
+.account-controls .delete-account { color: var(--danger); }
+.account-notice {
+  display: flex; align-items: center; padding: 6px 10px; margin-bottom: 8px;
+  border-radius: var(--radius); background: var(--chrome); gap: 8px;
+}
+.account-notice span { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+@media (max-height: 530px) {
+  .login { padding: 10px; }
+  .access-sheet .account-controls { margin: 0; }
+  .access-sheet .account-controls legend { position: absolute; clip-path: inset(50%); }
+  .login-icon { width: 54px; height: 54px; margin-bottom: 3px; }
+  .login h1 { font-size: 22px; }
+  .login-intro { margin: 5px auto 13px; font-size: 14px; }
+  .providers button { min-height: 40px; }
+  .login-links { margin-top: 2px; }
+}
+@media (prefers-color-scheme: dark) {
+  .login, .login-details {
+    color-scheme: dark;
+    --bg: #191b20; --panel: #282c32; --sheet: #252830; --ink: #f5f6f9;
+    --muted: #bec6d1; --link: #90bfff; --select: #263d5b; --warn: #ffca86;
+    --accent: #96c1ff; --focus: 2px solid var(--accent); --line: #515965;
+  }
+  .providers .apple { border-color: #b6bfca; }
+}
+@media (max-height: 480px) {
+  .access-sheet .sheet-content:has(.account-controls) { gap: 6px; }
+  .access-sheet .account-controls + .access-options label { padding-block: 4px; }
+  .account-controls ~ .scope-note { padding-top: 4px; }
+}
