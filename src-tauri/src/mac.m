@@ -1,4 +1,91 @@
 #import <AppKit/AppKit.h>
+#import <Security/SecTask.h>
+
+static NSString *const diskKey = @"SpaceGlanceStartupDiskBookmark";
+
+bool sg_sandboxed(void) {
+    SecTaskRef task = SecTaskCreateFromSelf(NULL);
+    if (!task) return true;
+    CFErrorRef error = NULL;
+    NSNumber *value = CFBridgingRelease(SecTaskCopyValueForEntitlement(
+        task, CFSTR("com.apple.security.app-sandbox"), &error));
+    CFRelease(task);
+    if (error) {
+        CFRelease(error);
+        return true;
+    }
+    return value.boolValue;
+}
+
+static BOOL startupRoot(NSURL *url) {
+    return url.isFileURL && [url.URLByResolvingSymlinksInPath.path isEqualToString:@"/"];
+}
+
+static NSData *diskBookmark(NSURL *url) {
+    return [url bookmarkDataWithOptions:NSURLBookmarkCreationWithSecurityScope |
+                                       NSURLBookmarkCreationSecurityScopeAllowOnlyReadAccess
+        includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+}
+
+static NSURL *openDiskBookmark(NSData *data) {
+    if (!data.length) return nil;
+    BOOL stale = NO;
+    NSURL *url = [NSURL URLByResolvingBookmarkData:data
+        options:NSURLBookmarkResolutionWithSecurityScope | NSURLBookmarkResolutionWithoutUI |
+                NSURLBookmarkResolutionWithoutMounting
+        relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+    if (![url startAccessingSecurityScopedResource]) return nil;
+    if (!startupRoot(url)) {
+        [url stopAccessingSecurityScopedResource];
+        return nil;
+    }
+    if (stale) {
+        NSData *renewed = diskBookmark(url);
+        if (renewed) [NSUserDefaults.standardUserDefaults setObject:renewed forKey:diskKey];
+    }
+    return url;
+}
+
+// Called from the blocking scan worker. Only the panel runs on the AppKit thread.
+// Return 0 on cancellation, -1 for a wrong selection and -2 on bookmark failure.
+int sg_acquire_disk(void **scope) {
+    @autoreleasepool {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        NSURL *url = openDiskBookmark([defaults dataForKey:diskKey]);
+        if (!url) {
+            __block NSURL *picked = nil;
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                NSOpenPanel *panel = [NSOpenPanel openPanel];
+                panel.canChooseFiles = NO;
+                panel.canChooseDirectories = YES;
+                panel.allowsMultipleSelection = NO;
+                panel.canCreateDirectories = NO;
+                panel.directoryURL = [NSURL fileURLWithPath:@"/" isDirectory:YES];
+                panel.prompt = @"Allow";
+                panel.message = @"Choose the startup disk itself to scan it. SpaceGlance remembers read-only access on this Mac.";
+                if ([panel runModal] == NSModalResponseOK) picked = panel.URL;
+            });
+            if (!picked) return 0;
+            BOOL valid = startupRoot(picked);
+            NSData *data = valid ? diskBookmark(picked) : nil;
+            // Drop the panel's implicit grant before using the read-only bookmark.
+            [picked stopAccessingSecurityScopedResource];
+            if (!valid) return -1;
+            url = openDiskBookmark(data);
+            if (!url) return -2;
+            [defaults setObject:data forKey:diskKey];
+        }
+        *scope = (__bridge_retained void *)url;
+        return 1;
+    }
+}
+
+void sg_release_disk(void *scope) {
+    @autoreleasepool {
+        NSURL *url = CFBridgingRelease(scope);
+        [url stopAccessingSecurityScopedResource];
+    }
+}
 
 bool sg_startup_name(char *out, size_t capacity) {
     @autoreleasepool {

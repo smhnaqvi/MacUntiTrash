@@ -85,11 +85,11 @@ final class NativeProviders: NSObject, ASAuthorizationControllerDelegate, ASAuth
         return window
     }
 
-    func authenticate(_ provider: Provider, clientID: String?, scheme: String?) async throws -> ProviderCredential {
+    func authenticate(_ provider: Provider, clientID: String?, scheme: String?, requestAppleEmail: Bool) async throws -> ProviderCredential {
         let window = try presentationWindow()
         switch provider {
         case .apple:
-            return try await signInWithApple(window)
+            return try await signInWithApple(window, requestEmail: requestAppleEmail)
         case .google:
             guard let clientID, let scheme,
                   clientID.split(separator: ".").reversed().joined(separator: ".") == scheme,
@@ -122,13 +122,14 @@ final class NativeProviders: NSObject, ASAuthorizationControllerDelegate, ASAuth
         GIDSignIn.sharedInstance.handle(url)
     }
 
-    private func signInWithApple(_ window: NSWindow) async throws -> ProviderCredential {
+    private func signInWithApple(_ window: NSWindow, requestEmail: Bool) async throws -> ProviderCredential {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             throw AuthFailure.failed
         }
         let nonce = bytes.map { String(format: "%02x", $0) }.joined()
         let request = ASAuthorizationAppleIDProvider().createRequest()
+        if requestEmail { request.requestedScopes = [.email] }
         request.nonce = SHA256.hash(data: Data(nonce.utf8)).map { String(format: "%02x", $0) }.joined()
         let controller = ASAuthorizationController(authorizationRequests: [request])
         controller.delegate = self

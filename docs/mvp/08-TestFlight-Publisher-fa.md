@@ -10,6 +10,10 @@
 
 ۳. پس از Processing، در App Store Connect → SpaceGlance → TestFlight بیلد macOS را به گروه External Testing اضافه کنید. اگر گروه داخلی ندارید اول یک گروه داخلی بسازید. اطلاعات تست، حریم خصوصی و انطباق رمزنگاری را مطابق بیلد کامل کنید و در صورت درخواست برای TestFlight App Review بفرستید. بعد از تأیید، تست را شروع کنید و برای ایمیلی که جداگانه می‌فرستم دعوت خصوصی بفرستید. شمارهٔ نسخه، بیلد و وضعیت دعوت را به من اطلاع دهید. انتشار عمومی یا لینک عمومی لازم نیست.
 
+## اعلان نسخهٔ جدید
+
+قبل از ساخت، [راهنمای اتصال Firebase به APNs و ارسال اعلان](09-Release-Alerts-fa.md) را اجرا کنید. پروفایل App Store باید مجوز Push Notifications برای محیط production داشته باشد. در مرحلهٔ تست، پیام عمومی ارسال نکنید.
+
 ## اجرای ناشر
 
 برای این بیلد به Xcode کامل، Swift 6.2 یا جدیدتر سازگار با وابستگی‌های قفل‌شده، Rust پایدار، Node.js 22.12 یا بالاتر و npm نیاز است. فایل `GoogleService-Info.plist` متعلق به کلاینت macOS در پروژهٔ `spaceglance` را خارج از مخزن بگذارید. فایل service account، کلید خصوصی Apple، رمز یا توکن برای این مرحله لازم نیست بین طرفین ردوبدل شود.
@@ -27,7 +31,7 @@ export APPLE_BUILD_NUMBER='<new build number>'
 export SPACEGLANCE_AUTH_SCRATCH_DIR="$HOME/Library/Caches/SpaceGlance/SwiftPM"
 npm ci
 npm run build
-node --test tests/account.mjs tests/auth-build.mjs
+node --test tests/account.mjs tests/auth-build.mjs tests/notify-release.mjs
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run release:app-store
 ```

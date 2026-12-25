@@ -652,7 +652,8 @@ impl View {
                 view.links += 1;
                 continue;
             }
-            let scoped_root = startup_root && !matches!(view.access, Access::Full);
+            let scoped_root = startup_root
+                && matches!(view.access, Access::Limited | Access::Custom(_));
             // Saved paths may now be mount points. Check device before opening a directory.
             let metadata = local(&path).ok().filter(|m| {
                 startup.as_ref().map_or(m.dev() == view.folder_id.0, |disk| {
@@ -928,7 +929,7 @@ impl View {
             .file_types
             .as_ref()
             .map(|categories| categories.iter().map(Category::output).collect::<Vec<_>>());
-        let output = json!({"unavailableRoots":self.unavailable_roots,"accessLabel":self.access.label(),"scanRoots":self.access.roots(),"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":listing["rows"].take(),"paging":listing["paging"].take(),"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note,"fileTypes":file_types});
+        let output = json!({"unavailableRoots":self.unavailable_roots,"accessLabel":self.access.display_label(),"scanRoots":self.access.roots(),"session":session,"root":self.root,"folder":self.folder,"app":self.app_id,"bundlePresent":self.bundle_present(),"library":self.library,"rows":listing["rows"].take(),"paging":listing["paging"].take(),"skipped":self.skipped,"links":self.links,"omitted":self.omitted,"note":self.note,"fileTypes":file_types});
         output
     }
     pub fn known(&self, path: &Path) -> bool {

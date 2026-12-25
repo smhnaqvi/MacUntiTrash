@@ -6,7 +6,15 @@ const storage = "spaceglance.scanAccess.v1";
 const requests: { access: string; folders: string[] }[] = [];
 let opened = 0;
 let picks = 0;
+let alerts = "off";
+let nextAlert = "on";
 mockIPC(async (cmd, payload) => {
+  if (cmd === "account") {
+    const {action} = payload as {action: string};
+    if (action === "alertsOn") alerts = nextAlert;
+    if (action === "alertsOff") alerts = "off";
+    return { signedIn: true, provider: "apple", releaseAlerts: alerts };
+  }
   if (cmd === "scan_history") return { enabled: false };
   if (cmd === "startup_volume") return null;
   if (cmd === "choose_scan_folders") return ++picks === 1 ? null : picks === 2 ? ["/Fixture/One", "/Fixture/Two"] : ["/Fixture/Two"];
@@ -54,6 +62,20 @@ async function run() {
   assert(requests[0].access === "limited" && !requests[0].folders.length, "Limited scope");
   assert(find('.toolbar [aria-label="Settings"]')?.offsetWidth, "Missing toolbar Settings");
   await click('nav [aria-label="Settings"]');
+  const toggle = 'input[aria-describedby="release-status"]';
+  assert(alerts === "off" && find(toggle + ":not(:checked)"), "Alerts require opt-in");
+  await click(toggle);
+  await wait(() => alerts === "on" && find(toggle + ":checked"), "Consent not reflected");
+  await click(toggle);
+  await wait(() => alerts === "off" && find(toggle + ":not(:checked)"), "Cannot opt out");
+  for (const [response, expected] of [["denied", "System Settings"], ["retry", "retry"], ["pending", "Setting up"]]) {
+    nextAlert = response;
+    await click(toggle);
+    await wait(() => find("#release-status")?.textContent?.includes(expected), "Missing status " + response);
+    assert(Boolean(find(toggle + ":checked")) === (response !== "denied"), "Incorrect preference " + response);
+    if (response !== "denied") await click(toggle);
+  }
+  assert(requests.length === 1, "Notifications started a scan");
   await click('input[value="custom"]');
   assert(find(save)?.disabled, "Empty custom selection");
   await click(".sheet-content > button");
@@ -76,6 +98,7 @@ async function run() {
   await emit("scan-settings", null);
   await wait(() => find('input[value="custom"]:checked'), "Native Settings missing");
   await click('input[value="full"]');
+  assert(find(".sheet-content")?.textContent?.includes("choose the startup disk"), "Missing disk picker guidance");
   if (innerWidth >= 680 && innerHeight >= 420) {
     assert(find(".configure-access")!.getBoundingClientRect().bottom <=
       find(".sheet-content")!.getBoundingClientRect().bottom + 1, "Privacy shortcut below fold");
@@ -86,6 +109,10 @@ async function run() {
   await click(mac);
   await wait(() => requests.length === 3, "Full choice not remembered");
   assert(requests[2].access === "full" && !requests[2].folders.length, "Custom folders leaked");
+  // A cancelled native disk picker returns null. Retry without changing the saved scope.
+  await click(mac);
+  await wait(() => requests.length === 4, "Cannot retry after cancelling disk access");
+  assert(requests[3].access === "full" && !requests[3].folders.length, "Retry changed scope");
 }
 const result = document.querySelector("output")!;
 const before = localStorage.getItem(storage);

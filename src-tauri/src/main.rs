@@ -325,6 +325,13 @@ async fn run_scan(
             // Let an in-flight preparation release the view before replacing its scope.
             let mut slot = state.view.lock().unwrap();
             state.navigation.lock().unwrap().cancel();
+            let policy = if mode == "mac" {
+                let access = Access::parse(access.as_deref(), folders.unwrap_or_default())?;
+                let Some(policy) = access.authorize_scan()? else { return Ok(None) };
+                Some(policy)
+            } else {
+                None
+            };
             let selected = match mode.as_str() {
                 "folder" | "library" | "app" => {
                     let dialog = app.dialog().file();
@@ -406,7 +413,7 @@ async fn run_scan(
             let mut view = match (mode.as_str(), selected) {
                 ("mac", None) => {
                     let root = Path::new("/");
-                    let policy = Access::parse(access.as_deref(), folders.unwrap_or_default())?;
+                    let policy = policy.ok_or("Choose Scan Mac access in Settings.")?;
                     View::browse_scoped(root, root, &cancel, &mut report, policy)?
                 }
                 ("folder", Some(p)) => View::browse_with_progress(&p, &p, &cancel, &mut report)?,

@@ -48,7 +48,7 @@ if (!process.env.DEVELOPER_DIR && existsSync(join(xcode, "usr/bin/xcodebuild")))
 }
 run("xcodebuild", ["-version"]);
 mkdirSync(generated, { recursive: true });
-const auth = prepareAuth({ source: process.env.GOOGLE_SERVICE_INFO_PLIST, generated, identifier, plist, run });
+const auth = prepareAuth({ source: process.env.GOOGLE_SERVICE_INFO_PLIST, generated, identifier, plist, run, releaseAlerts: !local && !direct });
 if (!local) {
   copyFileSync(profile, join(generated, "embedded.provisionprofile"));
   writeFileSync(join(generated, "Entitlements.plist"), `<?xml version="1.0" encoding="UTF-8"?>
@@ -56,6 +56,8 @@ if (!local) {
 <plist version="1.0"><dict>
   <key>com.apple.security.app-sandbox</key><true/>
   <key>com.apple.security.files.user-selected.read-write</key><true/>
+  <key>com.apple.security.files.bookmarks.app-scope</key><true/>
+  ${direct ? "" : "<key>com.apple.developer.aps-environment</key><string>production</string>"}
   <key>com.apple.security.network.client</key><true/>
   <key>com.apple.developer.applesignin</key><array><string>Default</string></array>
   <key>keychain-access-groups</key><array><string>${team}.${identifier}</string></array>
@@ -97,8 +99,12 @@ if (!local) {
   rmSync(signedEntitlements, { force: true });
   run("codesign", ["-d", "--xml", "--entitlements", signedEntitlements, app]);
   const entitlements = plist(signedEntitlements);
+  if (!direct && entitlements["com.apple.developer.aps-environment"] !== "production") {
+    fail("Signed App Store build is missing production APNs.");
+  }
   if (entitlements["com.apple.security.app-sandbox"] !== true ||
       entitlements["com.apple.security.files.user-selected.read-write"] !== true ||
+      entitlements["com.apple.security.files.bookmarks.app-scope"] !== true ||
       entitlements["com.apple.security.network.client"] !== true ||
       !entitlements["com.apple.developer.applesignin"]?.includes("Default") ||
       !entitlements["keychain-access-groups"]?.includes(`${team}.${identifier}`) ||
@@ -107,6 +113,9 @@ if (!local) {
   }
 }
 const info = plist(join(app, "Contents", "Info.plist"));
+if (info.FirebaseMessagingAutoInitEnabled !== false || info.SpaceGlanceReleaseAlerts !== (!local && !direct)) {
+  fail("Unexpected push notification configuration.");
+}
 if (info.CFBundleIdentifier !== identifier || (!local && info.CFBundleVersion !== buildNumber) ||
     !info.CFBundleURLTypes?.some(t => t.CFBundleURLSchemes?.includes(auth.scheme))) {
   fail("Signed app bundle identifier does not match tauri.conf.json.");

@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type Provider = "apple" | "google";
-export type AccountAction = Provider | "restore" | "status" | "signOut" | "delete";
+export type AccountAction = Provider | "restore" | "status" | "signOut" | "delete" | "alertsOn" | "alertsOff";
 export type Account = {
   signedIn: boolean;
   provider?: Provider;
   message?: string;
   latestVersion?: string;
+  releaseAlerts?: "off" | "pending" | "on" | "denied" | "retry" | "failed";
   error?: "offline" | "cancelled" | "unavailable" | "conflict" | "failed" | "deletionPending";
 };
 

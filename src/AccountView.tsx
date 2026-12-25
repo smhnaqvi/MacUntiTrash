@@ -44,6 +44,28 @@ export function AccountSettings({ onDelete, disabled }: {onDelete?: () => void; 
   </fieldset>;
 }
 
+export function ReleaseAlerts({ disabled }: {disabled: boolean}) {
+  const context = useContext(Context);
+  const status = context?.account.releaseAlerts;
+  if (!context || !status) return null;
+  const enabled = status === "on" || status === "pending" || status === "retry";
+  return <fieldset className="history-settings" disabled={disabled}>
+    <legend>Notifications</legend>
+    <label><input type="checkbox" checked={enabled} aria-describedby="release-status"
+      onFocus={event => event.currentTarget.closest("fieldset")?.scrollIntoView({ block: "nearest" })}
+      onChange={event => context.run(event.target.checked ? "alertsOn" : "alertsOff")} />
+      Notify me on this Mac when a new version is available</label>
+    <small id="release-status" role="status">{
+      status === "denied" ? "Allow SpaceGlance in System Settings → Notifications, then try again."
+        : status === "pending" ? "Setting up notifications…"
+        : status === "retry" ? "Not connected. We’ll retry when you’re online or reopen the app."
+        : status === "failed" ? "Couldn’t request notifications. Try again."
+        : status === "on" ? "On for this Mac. Turn off anytime, even before saving other settings."
+        : "Applies immediately. Uses Firebase to send update alerts to this Mac."
+    }</small>
+  </fieldset>;
+}
+
 export function ConfirmDeletion({ cancel }: {cancel: () => void}) {
   const context = useContext(Context);
   if (!context) return null;

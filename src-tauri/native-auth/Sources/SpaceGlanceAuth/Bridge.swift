@@ -8,6 +8,7 @@ struct AuthStatus: Encodable {
     var message: String?
     var latestVersion: String?
     var provider: Provider?
+    var releaseAlerts: String?
 }
 
 final class AccessGate: @unchecked Sendable {

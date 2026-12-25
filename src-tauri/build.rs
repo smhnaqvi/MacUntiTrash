@@ -5,6 +5,7 @@ fn main() {
         .flag("-fobjc-arc")
         .compile("spaceglance_mac");
     println!("cargo:rustc-link-lib=framework=AppKit");
+    println!("cargo:rustc-link-lib=framework=Security");
     println!("cargo:rustc-check-cfg=cfg(spaceglance_auth)");
     println!("cargo:rerun-if-env-changed=SPACEGLANCE_AUTH_LIB");
     println!("cargo:rerun-if-env-changed=SPACEGLANCE_GOOGLE_SCHEME");

@@ -17,6 +17,24 @@ fn startup_scan_includes_data_firmlinks_but_excludes_mounts() {
     assert!(!disk.allows(Path::new("/Users/account/mounted"), 3));
 }
 
+#[test]
+fn startup_permission_is_separate_from_custom_and_saved_scopes() {
+    // Parsing history and preferences must never open the native disk picker.
+    let full = Access::parse(Some("full"), vec![]).unwrap();
+    assert!(matches!(full, Access::Full));
+    assert_eq!(full.label(), "Full Disk Access requested");
+    assert_eq!(full.display_label(), "Startup Disk · Read-only");
+    assert!(full.roots().is_none());
+    assert!(Access::parse(Some("custom"), vec!["/".into()]).is_err());
+    assert!(Access::parse(Some("startup"), vec![]).is_err());
+    for mode in ["limited", "custom"] {
+        let scope = Access::parse(Some(mode), vec!["/Users/Fixture".into()]).unwrap();
+        let roots = scope.roots().unwrap();
+        let live = scope.authorize_scan().unwrap().unwrap();
+        assert_eq!(live.roots(), Some(roots));
+    }
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {

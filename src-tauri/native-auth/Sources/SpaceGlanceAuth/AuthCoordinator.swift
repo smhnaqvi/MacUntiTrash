@@ -34,6 +34,7 @@ final class AuthCoordinator {
     private let defaults = UserDefaults.standard
     private let providers = NativeProviders()
     private let cloud = AccountCloud()
+    private let alerts = ReleaseAlerts()
     private let network = NWPathMonitor()
     private let rejectRestoreKey = "spaceglance.auth.signedOut"
 
@@ -55,6 +56,10 @@ final class AuthCoordinator {
     func request(_ action: String?, reply: @escaping Reply) {
         switch action {
         case "status": reply(snapshot())
+        case "alertsOn", "alertsOff":
+            guard session != nil, AccessGate.shared.read() else { reply(snapshot(.unavailable)); return }
+            alerts.setEnabled(action == "alertsOn")
+            reply(snapshot())
         case "signOut": signOut(reply)
         case "restore", "google", "apple", "delete":
             let intent = intentEpoch
@@ -102,6 +107,7 @@ final class AuthCoordinator {
         listener = instance.addStateDidChangeListener { [weak self] _, _ in
             Task { @MainActor in self?.sdkStateChanged() }
         }
+        alerts.start()
         observeUpdates()
     }
 
@@ -166,7 +172,7 @@ final class AuthCoordinator {
         }
         let info = cloud.publicConfig()
         return AuthStatus(signedIn: true, error: failure, message: info.message,
-                          latestVersion: info.latestVersion, provider: session.provider)
+                          latestVersion: info.latestVersion, provider: session.provider, releaseAlerts: alerts.status)
     }
 
     private func startSignIn(_ provider: Provider, reply: @escaping Reply) {
@@ -183,7 +189,9 @@ final class AuthCoordinator {
         Task {
             var error: AuthFailure?
             do {
-                let input = try await providers.authenticate(provider, clientID: clientID, scheme: callbackScheme)
+                let input = try await providers.authenticate(
+                    provider, clientID: clientID, scheme: callbackScheme, requestAppleEmail: true
+                )
                 guard !work.cancelled else { throw AuthFailure.cancelled }
                 let result = try await auth.signIn(with: input.credential)
                 guard !work.cancelled else { throw AuthFailure.cancelled }
@@ -274,7 +282,9 @@ final class AuthCoordinator {
                 defaults.set(DeletionStage.profileDeleted.rawValue, forKey: deletionKey(user.uid))
             }
         }
-        let input = try await providers.authenticate(provider, clientID: clientID, scheme: callbackScheme)
+        let input = try await providers.authenticate(
+            provider, clientID: clientID, scheme: callbackScheme, requestAppleEmail: false
+        )
         let verified = try await user.reauthenticate(with: input.credential)
         guard verified.user.uid == user.uid, auth.currentUser?.uid == user.uid else { throw AuthFailure.conflict }
         let key = deletionKey(user.uid)
@@ -320,14 +330,14 @@ final class AuthCoordinator {
             let available = path.status == .satisfied
             Task { @MainActor in
                 self?.online = available
-                if available { self?.updateSession() }
+                if available { self?.alerts.refresh(); self?.updateSession() }
             }
         }
         network.start(queue: DispatchQueue(label: "spaceglance.auth.network"))
         let center = NotificationCenter.default
         notifications.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                 object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.updateSession() }
+            Task { @MainActor in self?.alerts.refresh(); self?.updateSession() }
         })
         notifications.append(center.addObserver(forName: ASAuthorizationAppleIDProvider.credentialRevokedNotification,
                                                 object: nil, queue: .main) { [weak self] _ in

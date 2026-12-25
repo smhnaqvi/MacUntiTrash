@@ -14,6 +14,7 @@ const profile = {
   ExpirationDate: "2099-01-01T00:00:00Z", TeamIdentifier: [team],
   Entitlements: {
     "com.apple.application-identifier": app,
+    "com.apple.developer.aps-environment": "production",
     "com.apple.developer.applesignin": ["Default"],
     "keychain-access-groups": [team + ".*"],
   },
@@ -32,6 +33,13 @@ test("store and direct distribution require distinct profiles", () => {
   assert.throws(() => validateProfile(direct, team, identifier, false));
   for (const override of [{ ExpirationDate: "2000-01-01" }, { ProvisionedDevices: ["test"] }, { TeamIdentifier: ["OTHER"] }])
     assert.throws(() => validateProfile({ ...profile, ...override }, team, identifier, false));
+});
+test("App Store builds require production macOS push, direct releases do not", () => {
+  for (const environment of [undefined, "development"]) {
+    const changed = { ...profile, Entitlements: { ...profile.Entitlements, "com.apple.developer.aps-environment": environment } };
+    assert.throws(() => validateProfile(changed, team, identifier, false), /APNs/);
+    validateProfile({ ...changed, ProvisionsAllDevices: true }, team, identifier, true);
+  }
 });
 test("reject missing capabilities, mismatched identifiers and debug builds", () => {
   for (const override of [{ "keychain-access-groups": ["OTHER.*"] }, { "com.apple.developer.applesignin": [] },

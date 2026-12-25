@@ -15,6 +15,9 @@ export function client(config, identifier) {
 
 export function validateProfile(profile, team, identifier, direct) {
   const e = profile.Entitlements;
+  if (!direct && e?.["com.apple.developer.aps-environment"] !== "production") {
+    throw new Error("Enable Push Notifications and regenerate the macOS App Store distribution profile with production APNs.");
+  }
   const app = team + "." + identifier;
   if (!profile.TeamIdentifier?.includes(team) || !(new Date(profile.ExpirationDate) > new Date()) ||
       profile.ProvisionedDevices || !!profile.ProvisionsAllDevices !== direct ||
@@ -43,9 +46,11 @@ export function readProfile(path) {
   };
 }
 
-export function prepareAuth({ source, generated, identifier, plist, run }) {
+export function prepareAuth({ source, generated, identifier, plist, run, releaseAlerts }) {
   if (!source || !existsSync(source)) throw new Error("Set GOOGLE_SERVICE_INFO_PLIST to the Firebase Apple client plist.");
-  const { scheme, id } = client(plist(source), identifier);
+  const config = plist(source);
+  const { scheme, id } = client(config, identifier);
+  if (releaseAlerts && !config.GCM_SENDER_ID) throw new Error("Missing Firebase Messaging sender ID.");
   const sdk = join(generated, "sdk");
   mkdirSync(sdk, { recursive: true });
   run("bash", ["src-tauri/native-auth/build.sh", sdk]);
@@ -55,6 +60,8 @@ export function prepareAuth({ source, generated, identifier, plist, run }) {
   if (!existsSync(join(sdk, library)) || !bundles.length) throw new Error("Missing native SDK resources.");
   writeFileSync(join(generated, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>FirebaseMessagingAutoInitEnabled</key><false/>
+<key>SpaceGlanceReleaseAlerts</key>${releaseAlerts ? "<true/>" : "<false/>"}
 <key>GIDClientID</key><string>${id}</string>
 <key>CFBundleURLTypes</key><array><dict>
 <key>CFBundleTypeRole</key><string>Editor</string>

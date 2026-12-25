@@ -51,9 +51,12 @@ impl Drop for Request {
 pub async fn account(app: AppHandle, action: String) -> Result<Value, String> {
     if !matches!(
         action.as_str(),
-        "restore" | "status" | "google" | "apple" | "signOut" | "delete"
+        "restore" | "status" | "alertsOn" | "alertsOff" | "google" | "apple" | "signOut" | "delete"
     ) {
         return Err("Unknown account action.".into());
+    }
+    if matches!(action.as_str(), "alertsOn" | "alertsOff") {
+        require()?;
     }
     if CHANGING.swap(true, Ordering::AcqRel) {
         return Err("busy".into());

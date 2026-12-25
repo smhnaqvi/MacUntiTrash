@@ -1,4 +1,4 @@
-import { AccountSettings, ConfirmDeletion } from "./AccountView";
+import { AccountSettings, ConfirmDeletion, ReleaseAlerts } from "./AccountView";
 import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { scanDate } from "./ScanHistory";
@@ -24,7 +24,7 @@ export function readAccess(): Access | null {
 const modes = [
   ["limited", "Limited Access", "Only /Applications, /System/Applications, /System/Library and /usr."],
   ["custom", "Custom Access", "Choose folders on your startup disk."],
-  ["full", "Full Disk Access", "Include personal folders that macOS lets SpaceGlance read."],
+  ["full", "Startup Disk", "Scan the disk in read-only mode. Some protected items may be skipped."],
 ] as const;
 
 export default function ScanAccess({ locked, scope, first, onClose, onSave, unavailable, history, updateHistory }: {
@@ -96,6 +96,7 @@ export default function ScanAccess({ locked, scope, first, onClose, onSave, unav
       onClose={() => { if (!waiting) setConfirmClear(false); }}
       action={<button className="danger" disabled={waiting} onClick={save}>Delete and Save</button>}>
       <p>Saving these settings removes the saved list of files and sizes. Your original files stay in place.</p>
+      {!first && <ReleaseAlerts disabled={waiting}/>}
       {error && <p role="alert" className="warning">{error}</p>}
     </Sheet>
   );
@@ -134,8 +135,8 @@ export default function ScanAccess({ locked, scope, first, onClose, onSave, unav
         {!!retry.length && <small>Save, then run Scan Mac again to check access.</small>}
       </>}
       {mode === "full" && <>
-        <button className="configure-access" disabled={waiting} onClick={configure}>Open System Settings…</button>
-        <p>Enable this copy of SpaceGlance under Privacy &amp; Security → Full Disk Access, then reopen the app. Otherwise macOS may ask for access or skip files.</p>
+        <button className="configure-access" disabled={waiting} onClick={configure}>Full Disk Access Settings…</button>
+        <p>When prompted, choose the startup disk and click Allow. SpaceGlance remembers access on this Mac. Protected folders may also need Full Disk Access.</p>
       </>}
       {!first && <fieldset disabled={waiting} className="history-settings">
         <legend>Scan History</legend>
@@ -150,6 +151,7 @@ export default function ScanAccess({ locked, scope, first, onClose, onSave, unav
           {clear && <small className="warning">Saving will delete the previous scan.</small>}
         </> : <small>Scan history unavailable.</small>}
       </fieldset>}
+      {!first && <ReleaseAlerts disabled={waiting}/>}
       {error && <p role="alert" className="warning">{error}</p>}
       <small className="scope-note">macOS controls permissions.{" "}
         {first ? "Edit this later in Settings." : "Changing scope clears current Mac results."}
